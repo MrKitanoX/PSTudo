@@ -37,11 +37,24 @@ from PIL import Image, ImageDraw, ImageFilter, ImageTk
 APP_NOME = "PSTudo"
 # Media Foundation: as "transformações na placa de vídeo" do OpenCV impedem muitas placas de captura de abrir
 os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
-ARQ_REGISTRO = os.path.join(os.path.expanduser("~"), "PSTudo", "registro.txt")
+APP_VERSAO = "1.5.0"
+
+
+def _pasta_dados():
+    """~/PSTudo; na versão portátil (portable.txt ao lado do .exe), a pasta "dados" ao lado do .exe."""
+    if getattr(sys, "frozen", False):
+        base = os.path.dirname(os.path.abspath(sys.executable))
+        if os.path.exists(os.path.join(base, "portable.txt")):
+            return os.path.join(base, "dados"), True
+    return os.path.join(os.path.expanduser("~"), "PSTudo"), False
+
+
+PASTA_DADOS, PORTATIL = _pasta_dados()
+ARQ_REGISTRO = os.path.join(PASTA_DADOS, "registro.txt")
 
 
 def registrar(texto):
-    """Linha no registro de diagnóstico (~/PSTudo/registro.txt)."""
+    """Linha no registro de diagnóstico (registro.txt na pasta de dados)."""
     try:
         os.makedirs(os.path.dirname(ARQ_REGISTRO), exist_ok=True)
         with open(ARQ_REGISTRO, "a", encoding="utf-8") as f:
@@ -63,7 +76,7 @@ def _iniciar_registro():
         sys.stderr = f
     except Exception:
         pass
-CONFIG = os.path.join(os.path.expanduser("~"), ".pstudo.json")
+CONFIG = os.path.join(PASTA_DADOS, "pstudo.json") if PORTATIL else os.path.join(os.path.expanduser("~"), ".pstudo.json")
 CONFIG_ANTIGA = os.path.join(os.path.expanduser("~"), ".ps3_transfer.json")   # versões antigas do app
 BLOCO = 1024 * 1024
 W, H = 960, 600
@@ -3323,7 +3336,7 @@ class Console:
                 try:
                     mantidos = instalar_xpad(ftp, arquivos)
                     if self.cfg.get("xpad_auto", True):    # liga sozinho 15 s depois do HEN, a cada boot
-                        pasta = os.path.join(os.path.expanduser("~"), "PSTudo", "backup_xpad",
+                        pasta = os.path.join(PASTA_DADOS, "backup_xpad",
                                              time.strftime("%Y-%m-%d_%H-%M-%S"))
                         ligar_inicio_atrasado(ftp, pasta)
                         auto = True
@@ -3358,7 +3371,7 @@ class Console:
         self.salvar_cfg()
         if self.op_ativa or self.estado_ps3 != "ok":
             return
-        pasta = os.path.join(os.path.expanduser("~"), "PSTudo", "backup_xpad", time.strftime("%Y-%m-%d_%H-%M-%S"))
+        pasta = os.path.join(PASTA_DADOS, "backup_xpad", time.strftime("%Y-%m-%d_%H-%M-%S"))
 
         def trabalho(ftp):
             return ligar_inicio_atrasado(ftp, pasta) if ligar else desligar_inicio_atrasado(ftp)
@@ -3391,7 +3404,7 @@ class Console:
         self._cn_botoes()
         self.cn_xpad_status.configure(text="Desinstalando…", text_color=CINZA)
         ip = self.cfg.get("ip")
-        pasta = os.path.join(os.path.expanduser("~"), "PSTudo", "backup_xpad", time.strftime("%Y-%m-%d_%H-%M-%S"))
+        pasta = os.path.join(PASTA_DADOS, "backup_xpad", time.strftime("%Y-%m-%d_%H-%M-%S"))
 
         def trabalho():
             try:
@@ -3777,7 +3790,13 @@ class TelaCheiaGPU:
         if self.ao_mudar_interp:
             self.ao_mudar_interp(novo)
 
-    # ---- atalhos que funcionam mesmo com outra janela em foco (Ctrl+Shift+tecla)
+    def _mods_globais(self):
+        return int(self.atalhos.get("global", ATALHOS_GLOBAIS[ATALHO_GLOBAL_PADRAO]))
+
+    def _tecla_de_sair(self, nome):
+        return nome and nome in (self.atalhos.get("sair", "escape"), self.atalhos.get("tela_cheia", "f11"))
+
+    # ---- atalhos que funcionam mesmo com outra janela em foco (Ctrl+Shift+tecla, ou o que estiver configurado)
     def _atalhos_globais(self):
         import ctypes
         from ctypes import wintypes
@@ -3787,9 +3806,10 @@ class TelaCheiaGPU:
         user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)   # cria a fila de mensagens desta thread
         acoes = {1: self.alternar_fsr, 2: self.proxima_interp, 3: self.pedir_gravacao, 4: self.alternar_comparar}
         usados = []
+        mods = self._mods_globais()
         for id_, nome in ((1, "fsr"), (2, "interp"), (3, "gravar"), (4, "comparar")):
             vk = tecla_para_vk(self.atalhos.get(nome, ""))
-            if vk and user32.RegisterHotKey(None, id_, 0x0002 | 0x0004 | 0x4000, vk):  # Ctrl+Shift, sem repetir
+            if mods and vk and user32.RegisterHotKey(None, id_, mods | 0x4000, vk):   # 0x4000: sem repetir
                 usados.append(id_)
         try:
             while self.rodando and user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
@@ -4210,12 +4230,15 @@ class TelaCheiaGPU:
 
         while self.rodando and self.cap.rodando:
             for ev in pygame.event.get():
-                if ev.type == pygame.QUIT or (ev.type == pygame.KEYDOWN and ev.key == pygame.K_ESCAPE):
+                if ev.type == pygame.QUIT:
                     self.rodando = False
                 elif ev.type == pygame.KEYDOWN:
                     nome = pygame.key.name(ev.key).lower()
-                    if ev.mod & pygame.KMOD_CTRL and ev.mod & pygame.KMOD_SHIFT and WIN:
-                        pass                    # Ctrl+Shift já chega pelo atalho global
+                    if self._tecla_de_sair(nome):
+                        self.rodando = False
+                    elif modificadores_presos(self._mods_globais(), ev.mod & pygame.KMOD_CTRL,
+                                              ev.mod & pygame.KMOD_SHIFT, ev.mod & pygame.KMOD_ALT):
+                        pass                    # já chega pelo atalho global
                     elif nome == self.atalhos.get("fsr"):
                         self.alternar_fsr()
                     elif nome == self.atalhos.get("interp"):
@@ -4409,6 +4432,228 @@ class TelaCheiaGPU:
         ctx.release()
 
 
+# =============================================================== tela cheia no DirectX 12 (motor PSTudoTela.exe)
+AMPLIACOES = {"FSR 1": 1, "RTX Video": 2}
+DX_VAGAS, DX_BYTES = 3, 3840 * 2160 * 3       # vagas da memória compartilhada (até 4K)
+
+
+def motor_tela_exe():
+    """Caminho do PSTudoTela.exe (motor DirectX 12 da tela cheia), ou None se ele não estiver junto."""
+    if not WIN:
+        return None
+    for c in (recurso("PSTudoTela.exe"),
+              os.path.join(os.path.dirname(os.path.abspath(__file__)), "tela", "bin", "PSTudoTela.exe")):
+        if os.path.exists(c):
+            return c
+    return None
+
+
+class TelaCheiaDX(TelaCheiaGPU):
+    """Tela cheia desenhada pelo motor DirectX 12 (tela/PSTudoTela.exe), que roda em outro processo.
+
+    Cada quadro da placa vai por memória compartilhada (3 vagas, com número de sequência antes e depois dos
+    dados) e um evento; os ajustes vão por linhas de texto na entrada do motor e as respostas (teclas, fps)
+    voltam pela saída. Ampliação: FSR 1 ou RTX Video Super Resolution; RTX Video HDR nos monitores HDR.
+    A fluidez com IA ainda roda no OpenGL (TelaCheiaGPU): com ela ligada, a tela cheia abre por lá."""
+
+    motor = "dx12"
+
+    def __init__(self, *a, **k):
+        self.proc = None
+        self.info = {}
+        self.amp_usada, self.hdr_usado = "", False
+        self._trava_cmd = threading.Lock()
+        self._pronto_motor = threading.Event()
+        super().__init__(*a, **k)
+
+    # ---- comandos para o motor
+    def _cmd(self, linha):
+        p = self.proc
+        if p is None or p.poll() is not None:
+            return
+        try:
+            with self._trava_cmd:
+                p.stdin.write((linha.replace("\n", " ") + "\n").encode("utf-8"))
+                p.stdin.flush()
+        except (OSError, ValueError):
+            pass
+
+    def _nome_ampliacao(self):
+        return self.opcoes.get("ampliacao", "FSR 1") if self.opcoes.get("ampliacao") in AMPLIACOES else "FSR 1"
+
+    def _enviar_opcoes(self):
+        self._cmd(f"ligado {int(bool(self.fsr))}")
+        self._cmd(f"ampliacao {AMPLIACOES[self._nome_ampliacao()]}")
+        self._cmd(f"nitidez {float(self.opcoes.get('nitidez', 0.5)):.3f}")
+        self._cmd(f"vsync {int(bool(self.opcoes.get('vsync', True)))}")
+        self._cmd(f"hdr {int(bool(self.opcoes.get('hdr', False)))}")
+        self._cmd(f"comparar {int(self.comparar)}")
+
+    def avisar(self, texto):
+        super().avisar(texto)
+        self._cmd("aviso " + self.aviso_txt)
+
+    def definir_fsr(self, ligado):
+        self.fsr = bool(ligado)
+        self._cmd(f"ligado {int(self.fsr)}")
+        self.avisar(f"{self._nome_ampliacao()}: {'ligado' if self.fsr else 'desligado'}")
+
+    def definir_interp(self, modo):
+        self.interp_modo = modo           # com fluidez a Tela reabre a tela cheia no OpenGL
+
+    def definir_opcoes(self, **op):
+        comparar = op.pop("comparar", None)
+        self.opcoes.update(op)
+        self._enviar_opcoes()
+        if comparar is not None and bool(comparar) != self.comparar:
+            self.alternar_comparar()
+
+    def alternar_comparar(self):
+        super().alternar_comparar()
+        self._cmd(f"comparar {int(self.comparar)}")
+
+    def _enviar_teclas_sair(self):
+        vks = [tecla_para_vk(self.atalhos.get(k, "")) for k in ("sair", "tela_cheia")]
+        self._cmd("teclas_sair " + " ".join(str(v) for v in vks if v))
+
+    def trocar_atalhos(self, atalhos):
+        super().trocar_atalhos(atalhos)
+        self._enviar_teclas_sair()
+
+    def fechar(self, esperar=0.0):
+        self.rodando = False
+        self._cmd("sair")
+        if esperar:
+            self.terminou.wait(esperar)
+
+    # ---- respostas do motor
+    def _ler_motor(self):
+        p = self.proc
+        try:
+            for bruto in p.stdout:
+                linha = bruto.decode("utf-8", "replace").rstrip("\r\n")
+                tipo, _, resto = linha.partition(" ")
+                if tipo == "pronto":
+                    antes, _, gpu = resto.partition(" gpu=")
+                    self.info = dict(x.split("=", 1) for x in antes.split() if "=" in x)
+                    self.info["gpu"] = gpu
+                    self.hz_monitor = int(self.info.get("hz", 60) or 60)
+                    registrar(f"Motor DirectX 12 pronto: {linha[7:]}")
+                    self._pronto_motor.set()
+                elif tipo == "estado":
+                    d = dict(x.split("=", 1) for x in resto.split() if "=" in x)
+                    try:
+                        self.fps = float(d.get("fps", 0))
+                    except ValueError:
+                        pass
+                    self.amp_usada, self.hdr_usado = d.get("amp", ""), d.get("hdr") == "1"
+                elif tipo == "tecla":
+                    self._tecla(resto)
+                elif tipo == "log":
+                    registrar("Motor DirectX 12: " + resto)
+                elif tipo == "erro":
+                    self.erro = RuntimeError("motor DirectX 12: " + resto)
+                    self.rodando = False
+                    self._pronto_motor.set()
+                elif tipo == "fechou":
+                    self.rodando = False
+        except (OSError, ValueError):
+            pass
+        self.rodando = False
+        self._pronto_motor.set()
+        self.cap.novo.set()               # acorda o laço que manda os quadros
+
+    def _tecla(self, resto):
+        partes = resto.split() + ["0"]
+        if len(partes) < 4:
+            return
+        vk, ctrl, shift, alt = int(partes[0]), partes[1] == "1", partes[2] == "1", partes[3] == "1"
+        if modificadores_presos(self._mods_globais(), ctrl, shift, alt):
+            return                        # já chega pelo atalho global
+        acoes = {"fsr": self.alternar_fsr, "interp": self.proxima_interp, "gravar": self.pedir_gravacao,
+                 "comparar": self.alternar_comparar}
+        for nome, acao in acoes.items():
+            if vk and vk == tecla_para_vk(self.atalhos.get(nome, "")):
+                acao()
+                return
+
+    # ---- laço: cada quadro novo da placa vai para a memória compartilhada
+    def _loop(self):
+        import ctypes
+        import mmap
+        import subprocess
+        import numpy as np
+        os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+        exe = motor_tela_exe()
+        if not exe:
+            raise RuntimeError("PSTudoTela.exe não encontrado")
+        nome = f"PSTudoTela_{os.getpid()}_{id(self) & 0xFFFFFF:x}"
+        mm = mmap.mmap(-1, 4096 + DX_VAGAS * DX_BYTES, tagname=nome)
+        struct.pack_into("<IIII", mm, 0, 0x54545350, 1, DX_VAGAS, DX_BYTES)
+        k32 = ctypes.windll.kernel32
+        k32.CreateEventW.restype = ctypes.c_void_p
+        k32.SetEvent.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        ev = k32.CreateEventW(None, False, False, nome + "_ev")
+        vista = np.frombuffer(mm, dtype=np.uint8)
+        try:
+            args = [exe, "--memoria", nome, "--evento", nome + "_ev"] + (["--compativel"] if self.compativel else [])
+            self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.DEVNULL, **_sem_janela())
+            threading.Thread(target=self._ler_motor, daemon=True).start()
+            if not self._pronto_motor.wait(20) or self.erro is not None or not self.info:
+                raise self.erro or RuntimeError("o motor DirectX 12 não respondeu")
+            self._enviar_opcoes()
+            self._enviar_teclas_sair()
+            self._cmd("rotulos " + traduzir("Sem filtros") + "\t" + traduzir("Com filtros"))
+            if self.aviso_txt:
+                self._cmd("aviso " + self.aviso_txt)
+            self.pronto.set()
+            seq, ultimo_n, faixa_env = 0, -1, None
+            while self.rodando and self.cap.rodando and self.proc.poll() is None:
+                if self.cap.n == ultimo_n:
+                    self.cap.novo.wait(0.05)
+                    self.cap.novo.clear()
+                    continue
+                q = self.cap.quadro
+                ultimo_n = self.cap.n
+                if q is None or q.ndim != 3 or q.shape[2] != 3 or q.nbytes > DX_BYTES:
+                    continue
+                h, w = q.shape[:2]
+                seq += 1
+                vaga = seq % DX_VAGAS
+                o, ini = 64 + vaga * 64, 4096 + vaga * DX_BYTES
+                struct.pack_into("<Q", mm, o, seq)                       # começo da escrita
+                vista[ini:ini + q.nbytes] = np.ascontiguousarray(q).reshape(-1)
+                struct.pack_into("<QIII", mm, o + 8, seq, w, h, w * 3)   # fim da escrita
+                struct.pack_into("<I", mm, 16, vaga)
+                struct.pack_into("<Q", mm, 24, seq)
+                k32.SetEvent(ev)
+                f = self.opcoes.get("faixa", "Automática")
+                if f == "Automática":
+                    f = "Limitada" if getattr(self.cap, "faixa_detectada", "") == "limitada" else "Desligada"
+                self.faixa_atual = f
+                if f != faixa_env:
+                    self._cmd(f"faixa {int(f == 'Limitada')}")
+                    faixa_env = f
+                self.fonte_fps = getattr(self.cap, "fps_distintos", 0.0)
+        finally:
+            self.rodando = False
+            p = self.proc
+            if p is not None:
+                self._cmd("sair")
+                try:
+                    p.wait(3)
+                except Exception:
+                    p.kill()
+            del vista
+            try:
+                mm.close()
+            except Exception:
+                pass
+            k32.CloseHandle(ev)
+
+
 def texto_interp(modo, fonte_fps=0.0, hz_monitor=0):
     """Texto curto do modo de interpolação, com os quadros por segundo esperados."""
     if not modo:
@@ -4427,7 +4672,7 @@ def tecla_para_vk(nome):
         return ord(nome.upper())
     if nome.startswith("f") and nome[1:].isdigit() and 1 <= int(nome[1:]) <= 24:
         return 0x70 + int(nome[1:]) - 1
-    return {"space": 0x20, "tab": 0x09, "insert": 0x2D, "delete": 0x2E, "home": 0x24, "end": 0x23,
+    return {"escape": 0x1B, "space": 0x20, "tab": 0x09, "insert": 0x2D, "delete": 0x2E, "home": 0x24, "end": 0x23,
             "page up": 0x21, "page down": 0x22, "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
             "pause": 0x13, "scroll lock": 0x91, "return": 0x0D, "backspace": 0x08}.get(nome)
 
@@ -4841,7 +5086,7 @@ CODIFICADORES = (("h264_nvenc", "NVIDIA NVENC", ["-preset", "p5", "-tune", "hq",
 
 
 def pasta_ffmpeg():
-    return os.path.join(os.path.expanduser("~"), "PSTudo", "ffmpeg")
+    return os.path.join(PASTA_DADOS, "ffmpeg")
 
 
 def obter_ffmpeg(progresso=None):
@@ -5626,6 +5871,19 @@ class Tela:
             self.c.itemconfig(self.tl_info, text=texto)
 
     def _tl_texto_gpu(self, g, cap):
+        if getattr(g, "motor", "") == "dx12":
+            txt = traduzir(f"Tela cheia em DirectX 12 • {g.fps:.0f} fps na tela")
+            if g.amp_usada == "rtx":
+                txt += " • RTX Video"
+            elif g.amp_usada == "fsr":
+                txt += " • FSR 1"
+            if g.hdr_usado:
+                txt += " • RTX Video HDR"
+            if g.faixa_atual == "Limitada":
+                txt += traduzir(" • cor 16-235 corrigida")
+            if cap.formato_usado:
+                txt += " • " + traduzir(cap.formato_usado)
+            return txt
         txt = traduzir(f"Tela cheia na placa de vídeo • {g.fps:.0f} fps na tela")
         m = g.interp_modo
         if m and not g.ia_falhou:
@@ -5718,12 +5976,49 @@ class Tela:
         self.cfg["tela_interp"] = nome
         if getattr(self, "tl_gpu", None):
             self.tl_gpu.definir_interp(INTERP_OPCOES[nome])
+            self._tl_conferir_motor()
 
     # ---- opções de imagem
     def _tl_opcoes(self):
+        amp = self.cfg.get("tela_ampliacao", "FSR 1")
         return dict(comparar=bool(getattr(self, "tl_comparar", None) and self.tl_comparar.get()),
                     nitidez=float(self.cfg.get("tela_nitidez", 0.5)), faixa=self.cfg.get("tela_faixa", "Automática"),
-                    vsync=bool(self.cfg.get("tela_vsync", True)), ia=self.cfg.get("tela_ia", "Automática"))
+                    vsync=bool(self.cfg.get("tela_vsync", True)), ia=self.cfg.get("tela_ia", "Automática"),
+                    ampliacao=amp if amp in AMPLIACOES else "FSR 1", hdr=bool(self.cfg.get("tela_hdr", False)))
+
+    def _tl_info_dx(self):
+        g = getattr(self, "tl_gpu", None)
+        info = getattr(g, "info", None) if getattr(g, "motor", "") == "dx12" else None
+        return info or getattr(self, "tl_dx_info", None) or {}
+
+    def _tl_texto_rtx(self):
+        """Situação do RTX Video Super Resolution nesta placa (para a janela Imagem)."""
+        if not motor_tela_exe():
+            return "O motor DirectX 12 (PSTudoTela.exe) não está junto do PSTudo: a tela cheia usa o OpenGL e o FSR 1."
+        info = self._tl_info_dx()
+        if not info:
+            return "O PSTudo testa o RTX Video na primeira vez que você abrir a tela cheia."
+        v = info.get("vsr", "0")
+        if v == "1":
+            return f"RTX Video disponível na {info.get('gpu', 'placa de vídeo')}."
+        if v == "2":
+            return ("O driver aceitou o RTX Video, mas ele está desligado. No NVIDIA App, abra Sistema › Vídeo › "
+                    "Aprimoramento de vídeo RTX e ligue a Super Resolução. Enquanto isso, o PSTudo usa o FSR 1.")
+        return "O RTX Video precisa de uma GeForce RTX e de um driver atualizado. Nesta placa, o PSTudo usa o FSR 1."
+
+    def _tl_texto_hdr(self):
+        info = self._tl_info_dx()
+        if not info:
+            return "O PSTudo confere o HDR na primeira vez que você abrir a tela cheia."
+        if info.get("rtxhdr", "0") == "0":
+            return "O RTX Video HDR precisa de uma GeForce RTX e de um driver atualizado."
+        if info.get("tela_hdr") != "1":
+            return ("O HDR do Windows está desligado neste monitor. Ligue em Configurações › Sistema › Tela › "
+                    "Usar HDR (o monitor precisa ser HDR).")
+        if info.get("rtxhdr") == "2":
+            return ("O driver aceitou o RTX Video HDR, mas ele está desligado. No NVIDIA App, abra Sistema › Vídeo › "
+                    "Aprimoramento de vídeo RTX e ligue o HDR.")
+        return "RTX Video HDR disponível neste monitor."
 
     def _tl_aplicar_opcoes(self):
         if getattr(self, "tl_gpu", None):
@@ -5775,9 +6070,18 @@ class Tela:
                 f"fluidez; à direita com tudo ligado. Atalho na tela cheia: {self.nome_tecla('comparar')}.", 60)
 
         # ---- nitidez e ampliação
-        chave("FSR 1 — ampliação e nitidez da AMD", self.tl_fsr, self._tl_mudou_fsr)
-        explica("Amplia a imagem para o tamanho do seu monitor sem borrar (EASU) e realça os detalhes sem "
-                f"criar contornos (RCAS). Atalho na tela cheia: {self.nome_tecla('fsr')}.", 60)
+        chave("Ampliação e nitidez", self.tl_fsr, self._tl_mudou_fsr)
+        explica("Amplia a imagem para o tamanho do seu monitor sem borrar e realça os detalhes sem criar "
+                "contornos (RCAS). FSR 1 (AMD) funciona em qualquer placa de vídeo; RTX Video usa a IA das "
+                f"GeForce RTX. Atalho na tela cheia: {self.nome_tecla('fsr')}.", 60)
+
+        def mudou_amp(v):
+            self.cfg["tela_ampliacao"] = v
+            self._tl_aplicar_opcoes()
+        amp_salva = self.cfg.get("tela_ampliacao", "FSR 1")
+        seg_amp = segmentado(AMPLIACOES, amp_salva if amp_salva in AMPLIACOES else "FSR 1", mudou_amp)
+        seg_amp.pack_configure(padx=(60, 14), pady=(10, 0))
+        explica(self._tl_texto_rtx(), 60)
         linha = ctk.CTkFrame(corpo, fg_color="transparent")
         linha.pack(fill="x", padx=(60, 14), pady=(8, 0))
         ctk.CTkLabel(linha, text="Nitidez", font=f_txt, text_color=BRANCO).pack(side="left")
@@ -5793,6 +6097,17 @@ class Tela:
         sl.set(float(self.cfg.get("tela_nitidez", 0.5)))
         sl.pack(side="left", fill="x", expand=True, padx=10)
         mudou_nit(sl.get())
+
+        # ---- HDR
+        self.tl_hdr = tk.BooleanVar(value=bool(self.cfg.get("tela_hdr", False)))
+
+        def mudou_hdr():
+            self.cfg["tela_hdr"] = bool(self.tl_hdr.get())
+            self._tl_aplicar_opcoes()
+        chave("RTX Video HDR", self.tl_hdr, mudou_hdr)
+        explica("Transforma a imagem SDR do PS3 em HDR com a IA das GeForce RTX: brilhos mais fortes e cores mais "
+                "vivas num monitor HDR.", 60)
+        explica(self._tl_texto_hdr(), 60)
 
         # ---- fluidez
         titulo("Fluidez com IA (interpolação de quadros)")
@@ -5855,16 +6170,42 @@ class Tela:
         ctk.CTkFrame(corpo, fg_color="transparent", height=10).pack()
 
     # ---- tela cheia
+    def _tl_usar_dx(self):
+        """A tela cheia vai pelo DirectX 12? Sim, menos com a fluidez ligada (ela ainda é do OpenGL)."""
+        return bool(motor_tela_exe()) and not getattr(self, "tl_dx_falhou", False) \
+            and not INTERP_OPCOES.get(self.tl_interp, 0)
+
+    def _tl_conferir_motor(self):
+        """A fluidez ligou ou desligou com a tela cheia aberta: reabre no motor certo."""
+        g = getattr(self, "tl_gpu", None)
+        if g is not None and (getattr(g, "motor", "") == "dx12") != self._tl_usar_dx():
+            self._tl_reabrir = True
+            g.fechar()
+
     def tl_tela_cheia(self):
         if not getattr(self, "tl_cap", None) or self.tl_cheia or getattr(self, "tl_gpu", None):
             return
-        if not getattr(self, "tl_gpu_falhou", False):
+        usar_dx = self._tl_usar_dx()
+        if usar_dx or not getattr(self, "tl_gpu_falhou", False):
             def fechou(erro):
                 def na_tela():
-                    self.tl_gpu = None
+                    g, self.tl_gpu = getattr(self, "tl_gpu", None), None
+                    if usar_dx and g is not None and getattr(g, "info", None):
+                        self.tl_dx_info = g.info
+                    reabrir, self._tl_reabrir = getattr(self, "_tl_reabrir", False), False
                     if erro is not None:
-                        self.tl_gpu_falhou = True
-                        self._tl_cheia_tk()
+                        registrar(f"Tela cheia ({'DirectX 12' if usar_dx else 'OpenGL'}) falhou: {erro!r}")
+                        if usar_dx:
+                            self.tl_dx_falhou = True       # tenta de novo pelo OpenGL
+                            self.tl_tela_cheia()
+                        else:
+                            self.tl_gpu_falhou = True
+                            self._tl_cheia_tk()
+                    elif reabrir and getattr(self, "tl_cap", None):
+                        self.tl_tela_cheia()
+                        if getattr(self, "tl_gpu", None) is not None:
+                            self.tl_gpu.avisar("Fluidez: " + texto_interp(INTERP_OPCOES.get(self.tl_interp, 0),
+                                                                          getattr(self.tl_cap, "fps_distintos", 0)))
                 self.fila.put(("cb", na_tela))
 
             def mudou_fsr(v):
@@ -5872,13 +6213,14 @@ class Tela:
 
             def mudou_interp(hz):
                 nome = next((k for k, v in INTERP_OPCOES.items() if v == hz), "Desligada")
-                self.fila.put(("cb", lambda: (setattr(self, "tl_interp", nome), self.cfg.update(tela_interp=nome))))
-            self.tl_gpu = TelaCheiaGPU(self.tl_cap, bool(self.tl_fsr.get()), fechou, mudou_fsr,
-                                       INTERP_OPCOES.get(self.tl_interp, 0), mudou_interp,
-                                       {"fsr": self.atalho("fsr"), "interp": self.atalho("interp"), "gravar": self.atalho("gravar"),
-                                        "comparar": self.atalho("comparar")},
-                                       compativel=self.cfg.get("tela_compativel", True), opcoes=self._tl_opcoes(),
-                                       ao_gravar=lambda: self.fila.put(("cb", self.tl_gravar)))
+                self.fila.put(("cb", lambda: (setattr(self, "tl_interp", nome), self.cfg.update(tela_interp=nome),
+                                              self._tl_conferir_motor())))
+            classe = TelaCheiaDX if usar_dx else TelaCheiaGPU
+            self.tl_gpu = classe(self.tl_cap, bool(self.tl_fsr.get()), fechou, mudou_fsr,
+                                 INTERP_OPCOES.get(self.tl_interp, 0), mudou_interp,
+                                 self.atalhos_tela(),
+                                 compativel=self.cfg.get("tela_compativel", True), opcoes=self._tl_opcoes(),
+                                 ao_gravar=lambda: self.fila.put(("cb", self.tl_gravar)))
             return
         self._tl_cheia_tk()
 
@@ -5894,13 +6236,19 @@ class Tela:
         cv_ = tk.Canvas(j, width=w, height=h, bg="black", highlightthickness=0, bd=0)
         cv_.pack(fill="both", expand=True)
         item = cv_.create_image(w // 2, h // 2)
-        dica = cv_.create_text(w // 2, h - 40, text="Esc ou clique duplo para sair", fill="#9AA4B8",
+        dica = cv_.create_text(w // 2, h - 40, text=traduzir(f"{nome_bonito(self.atalho('sair'))} ou clique duplo para sair"),
+                               fill="#9AA4B8",
                                font=(F_REG, 14))
         j.after(2500, lambda: cv_.winfo_exists() and cv_.delete(dica))
         self.tl_cheia = {"j": j, "c": cv_, "item": item, "w": w, "h": h}
         self.tl_foto = None
+        def tecla(e):
+            nome = "escape" if e.keysym == "Escape" else tecla_tk_para_nome(e.keysym)
+            if nome and nome in (self.atalho("sair"), self.atalho("tela_cheia")):
+                self._tl_sair_cheia()
+                return "break"           # senão o atalho geral reabre a tela cheia
         for alvo in (j, cv_):
-            alvo.bind("<Escape>", lambda e: self._tl_sair_cheia())
+            alvo.bind("<KeyPress>", tecla)
             alvo.bind("<Double-Button-1>", lambda e: self._tl_sair_cheia())
         j.protocol("WM_DELETE_WINDOW", self._tl_sair_cheia)
         j.focus_force()
@@ -6397,9 +6745,21 @@ class Conversor:
 
 
 # =============================================================== atalhos
-ATALHOS_PADRAO = {"fsr": "f", "interp": "i", "gravar": "r", "comparar": "c"}
-ATALHOS_NOMES = {"fsr": "Ligar/desligar FSR (tela cheia)", "interp": "Trocar interpolação (tela cheia)",
+ATALHOS_PADRAO = {"tela_cheia": "f11", "sair": "escape", "fsr": "f", "interp": "i", "gravar": "r", "comparar": "c"}
+ATALHOS_NOMES = {"tela_cheia": "Abrir/fechar a tela cheia (aba Tela)", "sair": "Sair da tela cheia",
+                 "fsr": "Ligar/desligar a ampliação (tela cheia)", "interp": "Trocar a fluidez (tela cheia)",
                  "gravar": "Gravar / parar (aba Tela)", "comparar": "Comparar com e sem filtros (tela cheia)"}
+# teclas extras que funcionam com qualquer janela em foco: nome -> modificadores do RegisterHotKey
+ATALHOS_GLOBAIS = {"Ctrl + Shift": 0x0002 | 0x0004, "Ctrl + Alt": 0x0002 | 0x0001, "Alt + Shift": 0x0001 | 0x0004,
+                   "Desligados": 0}
+ATALHO_GLOBAL_PADRAO = "Ctrl + Shift"
+
+
+def modificadores_presos(mods, ctrl, shift, alt):
+    """As teclas modificadoras dos atalhos globais estão apertadas (então o atalho global já cuidou)?"""
+    if not mods or not WIN:
+        return False
+    return ((not mods & 0x0002) or ctrl) and ((not mods & 0x0004) or shift) and ((not mods & 0x0001) or alt)
 _TK_PARA_PYGAME = {"return": "return", "space": "space", "tab": "tab", "backspace": "backspace",
                    "insert": "insert", "delete": "delete", "home": "home", "end": "end", "prior": "page up",
                    "next": "page down", "up": "up", "down": "down", "left": "left", "right": "right",
@@ -8101,7 +8461,7 @@ def baixar_pasta_trofeu(ftp, pasta):
 
 
 def pasta_backup_trofeus(usuario, codigo):
-    return os.path.join(os.path.expanduser("~"), "PSTudo", "backup_trofeus", usuario, codigo)
+    return os.path.join(PASTA_DADOS, "backup_trofeus", usuario, codigo)
 
 
 def gravar_trofeus_ps3(ftp, pasta, novos, originais):
@@ -8728,12 +9088,310 @@ class Trofeus:
         self.em_thread(trabalho, ok, erro, fim)
 
     def tr_abrir_backups(self):
-        pasta = os.path.join(os.path.expanduser("~"), "PSTudo", "backup_trofeus")
+        pasta = os.path.join(PASTA_DADOS, "backup_trofeus")
         os.makedirs(pasta, exist_ok=True)
         try:
             os.startfile(pasta)
         except (AttributeError, OSError):
             self._tr_msg(f"Backups em: {pasta}")
+
+
+# =============================================================== atualização e "Sobre"
+GITHUB_REPO = "MrKitanoX/PSTudo"
+URL_GITHUB = f"https://github.com/{GITHUB_REPO}"
+# PSTUDO_URL_ATUALIZACAO troca o endereço (só para testar a atualização com um servidor local)
+URL_ULTIMA_VERSAO = os.environ.get("PSTUDO_URL_ATUALIZACAO") or \
+    f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+UM_DIA = 24 * 3600
+
+# o que foi usado para fazer o PSTudo (página Sobre)
+SOBRE_FEITO_COM = (
+    ("Python 3.12 e customtkinter", "a interface e quase tudo no PC"),
+    ("C++ e DirectX 12", "o motor da tela cheia (PSTudoTela.exe)"),
+    ("AMD FidelityFX FSR 1", "ampliação e nitidez da tela cheia (MIT)"),
+    ("NVIDIA RTX Video", "Super Resolution e HDR pelo driver da NVIDIA"),
+    ("RIFE 4.6 (hzwer) e rife-ncnn-vulkan (nihui)", "fluidez com IA (MIT)"),
+    ("webMAN MOD (aldostools)", "o que roda no PS3: FTP e comandos web"),
+    ("makeps3iso (Estwald e bucanero)", "conversão para ISO (GPLv3)"),
+    ("XPAD Revolution (GabaRSk)", "baixado do GitHub oficial na instalação"),
+    ("TROPHYParser (darkautism), Apollo (bucanero) e pfdtool (flatz)", "formato e assinatura dos troféus"),
+    ("ffmpeg", "gravação da tela (NVENC, AMF ou Quick Sync)"),
+    ("OpenCV, NumPy, Pillow, sounddevice, pygrabber, pygame-ce, ModernGL e PyCryptodome", "bibliotecas Python"),
+    ("Inno Setup e PyInstaller", "instalador e o .exe"),
+)
+
+
+def versao_tupla(texto):
+    """'v1.5.0' -> (1, 5, 0); texto sem número -> (0,)."""
+    nums = re.findall(r"\d+", texto or "")
+    return tuple(int(n) for n in nums[:4]) or (0,)
+
+
+def ultima_versao():
+    """Última versão publicada no GitHub: {versao, url, notas, instalador, portatil} (cada arquivo com url,
+    nome, tamanho e sha256, quando o GitHub informa)."""
+    req = urllib.request.Request(URL_ULTIMA_VERSAO, headers={"User-Agent": "PSTudo",
+                                                             "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        rel = json.load(r)
+    info = {"versao": (rel.get("tag_name") or "").lstrip("vV"), "url": rel.get("html_url") or URL_GITHUB,
+            "notas": rel.get("body") or "", "instalador": None, "portatil": None}
+    for a in rel.get("assets") or []:
+        nome = (a.get("name") or "").lower()
+        dig = a.get("digest") or ""
+        arq = {"url": a.get("browser_download_url"), "nome": a.get("name"), "tamanho": int(a.get("size") or 0),
+               "sha256": dig[7:].lower() if dig.startswith("sha256:") else ""}
+        if nome.endswith(".exe") and "setup" in nome:
+            info["instalador"] = arq
+        elif nome.endswith(".zip") and "port" in nome:
+            info["portatil"] = arq
+    return info
+
+
+def baixar_arquivo(arq, destino, progresso=None, cancelar=None):
+    """Baixa para `destino`, conferindo o SHA-256 quando o GitHub informa."""
+    import hashlib
+    h = hashlib.sha256()
+    req = urllib.request.Request(arq["url"], headers={"User-Agent": "PSTudo"})
+    feito = 0
+    with urllib.request.urlopen(req, timeout=60) as r, open(destino, "wb") as f:
+        total = int(r.headers.get("Content-Length") or arq.get("tamanho") or 0)
+        while True:
+            if cancelar is not None and cancelar.is_set():
+                raise RuntimeError("cancelado")
+            pedaco = r.read(1 << 20)
+            if not pedaco:
+                break
+            f.write(pedaco)
+            h.update(pedaco)
+            feito += len(pedaco)
+            if progresso:
+                progresso(feito, total)
+    if arq.get("sha256") and h.hexdigest() != arq["sha256"]:
+        os.remove(destino)
+        raise RuntimeError("o download veio corrompido (SHA-256 diferente)")
+
+
+class Atualizacao:
+    """Procura a versão nova no GitHub e atualiza o próprio PSTudo (instalado ou portátil)."""
+
+    def tipo_instalacao(self):
+        if not getattr(sys, "frozen", False):
+            return "rodando pelo código"
+        return "versão portátil" if PORTATIL else "instalado no PC"
+
+    def procurar_atualizacao_ao_abrir(self):
+        if not getattr(sys, "frozen", False) or not self.cfg.get("atualizar_auto", True):
+            return
+        if time.time() - float(self.cfg.get("atualizar_ultima", 0) or 0) < UM_DIA:
+            return
+        self.procurar_atualizacao(manual=False)
+
+    def procurar_atualizacao(self, manual=False):
+        if getattr(self, "_atu_buscando", False):
+            return
+        self._atu_buscando = True
+
+        def trabalho():
+            try:
+                info, erro = ultima_versao(), None
+            except Exception as e:
+                info, erro = None, e
+            self.fila.put(("cb", lambda: self._atu_resposta(info, erro, manual)))
+        threading.Thread(target=trabalho, daemon=True).start()
+
+    def _atu_resposta(self, info, erro, manual):
+        self._atu_buscando = False
+        if erro is not None:
+            registrar(f"Atualização: não consegui consultar o GitHub ({erro!r})")
+            if manual:
+                self.dialogo("Atualização", "Não consegui consultar o GitHub agora. Confira a internet e tente "
+                                            "de novo.", cancelar=False)
+            return
+        self.cfg["atualizar_ultima"] = time.time()
+        if versao_tupla(info["versao"]) <= versao_tupla(APP_VERSAO):
+            if manual:
+                self.dialogo("Atualização", f"Você já está na versão mais nova ({APP_VERSAO}).", cancelar=False)
+            return
+        if not manual and self.cfg.get("atualizar_pular") == info["versao"]:
+            return
+        arq = None
+        if getattr(sys, "frozen", False):
+            arq = info["portatil"] if PORTATIL else info["instalador"]
+        texto = traduzir(f"A versão {info['versao']} do PSTudo já saiu (você tem a {APP_VERSAO}).")
+        if arq:
+            mb = max(1, round(arq["tamanho"] / 1e6)) if arq["tamanho"] else 0
+            texto += " " + traduzir(f"O PSTudo baixa a versão nova ({mb} MB), fecha e abre de novo atualizado.")
+            j = self.dialogo("Atualização disponível", texto, botao="Atualizar agora",
+                             acao=lambda: self._atu_baixar(info, arq))
+        else:
+            texto += " " + traduzir("Abra a página da versão nova para baixar.")
+            import webbrowser
+            j = self.dialogo("Atualização disponível", texto, botao="Abrir a página",
+                             acao=lambda: webbrowser.open(info["url"]))
+        if not manual:            # na busca automática, cada versão nova é oferecida uma vez só
+            self.cfg["atualizar_pular"] = info["versao"]
+        self.salvar_cfg()
+        return j
+
+    def _atu_baixar(self, info, arq):
+        if self.enviando:
+            self.dialogo("Atualização", "Espere o envio para o PS3 terminar e tente de novo.", cancelar=False)
+            return
+        import tempfile
+        j = self._janela("Atualização", 440, 180)
+        ctk.CTkLabel(j, text=f"Baixando o PSTudo {info['versao']}…", font=ctk.CTkFont(family=F_LIGHT, size=20),
+                     text_color=BRANCO).pack(anchor="w", padx=26, pady=(22, 10))
+        barra = ctk.CTkProgressBar(j, height=10, progress_color="#0070D1")
+        barra.set(0)
+        barra.pack(fill="x", padx=26)
+        rot = ctk.CTkLabel(j, text="", font=ctk.CTkFont(family=F_REG, size=13), text_color=CINZA)
+        rot.pack(anchor="w", padx=26, pady=(8, 0))
+        cancelar = threading.Event()
+        ctk.CTkButton(j, text="Cancelar", height=34, width=110, corner_radius=17, fg_color="transparent",
+                      border_width=1, border_color="#3A4660", hover_color="#1A2744",
+                      command=lambda: (cancelar.set(), j.destroy())).pack(side="bottom", anchor="e", padx=26, pady=16)
+        pasta = tempfile.mkdtemp(prefix="pstudo_atualizacao_")
+        destino = os.path.join(pasta, arq["nome"] or "PSTudo_novo")
+
+        def progresso(feito, total):
+            def na_tela():
+                if j.winfo_exists():
+                    barra.set(feito / total if total else 0)
+                    rot.configure(text=f"{feito / 1e6:.0f} de {total / 1e6:.0f} MB" if total else f"{feito / 1e6:.0f} MB")
+            self.fila.put(("cb", na_tela))
+
+        def trabalho():
+            try:
+                baixar_arquivo(arq, destino, progresso, cancelar)
+                erro = None
+            except Exception as e:
+                erro = e
+
+            def fim():
+                if cancelar.is_set():
+                    return
+                if j.winfo_exists():
+                    j.destroy()
+                if erro is not None:
+                    registrar(f"Atualização: download falhou ({erro!r})")
+                    self.dialogo("Atualização", f"O download não deu certo: {erro}", cancelar=False)
+                    return
+                self._atu_aplicar(destino)
+            self.fila.put(("cb", fim))
+        threading.Thread(target=trabalho, daemon=True).start()
+
+    def _atu_aplicar(self, arquivo):
+        """Abre o instalador (ou o script que troca os arquivos da versão portátil) e fecha o PSTudo."""
+        import subprocess
+        try:
+            if PORTATIL:
+                self._atu_portatil(arquivo)
+            else:
+                # /SILENT mostra só a barra de progresso; o instalador abre o PSTudo de novo no fim
+                subprocess.Popen([arquivo, "/SILENT", "/SP-", "/NOCANCEL", "/SUPPRESSMSGBOXES", "/NORESTART"],
+                                 close_fds=True)
+        except Exception as e:
+            registrar(f"Atualização: não consegui aplicar ({e!r})")
+            self.dialogo("Atualização", f"Não consegui aplicar a atualização: {e}", cancelar=False)
+            return
+        registrar(f"Atualização: aplicando {os.path.basename(arquivo)}")
+        self.fechar()
+
+    def _atu_portatil(self, zip_):
+        """Extrai a versão nova e deixa um script esperando o PSTudo fechar para trocar os arquivos."""
+        import subprocess
+        import zipfile
+        pasta_app = os.path.dirname(os.path.abspath(sys.executable))
+        novo = os.path.join(os.path.dirname(zip_), "novo")
+        with zipfile.ZipFile(zip_) as z:
+            z.extractall(novo)
+        itens = os.listdir(novo)            # o zip pode ter uma pasta PSTudo dentro
+        if len(itens) == 1 and os.path.isdir(os.path.join(novo, itens[0])):
+            novo = os.path.join(novo, itens[0])
+        if not os.path.exists(os.path.join(novo, "PSTudo.exe")):
+            raise RuntimeError("o pacote portátil não tem o PSTudo.exe")
+        script = os.path.join(os.path.dirname(zip_), "atualizar.ps1")
+        with open(script, "w", encoding="utf-8-sig") as f:
+            f.write(
+                "$ErrorActionPreference = 'Continue'\n"
+                f"Wait-Process -Id {os.getpid()} -Timeout 60 -ErrorAction SilentlyContinue\n"
+                "Start-Sleep -Milliseconds 500\n"
+                # a pasta "dados" (configurações e backups) fica como está
+                f"robocopy '{novo}' '{pasta_app}' /E /R:5 /W:1 /XD dados /NFL /NDL /NJH /NJS | Out-Null\n"
+                f"Start-Process -FilePath '{os.path.join(pasta_app, 'PSTudo.exe')}'\n"
+                f"Remove-Item -LiteralPath '{os.path.dirname(zip_)}' -Recurse -Force -ErrorAction SilentlyContinue\n")
+        subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
+                          "-File", script], creationflags=0x08000000, close_fds=True)
+
+    # ---- página Sobre
+    def abrir_sobre(self):
+        import webbrowser
+        j = self._janela("Sobre o PSTudo", 520, 680)
+        f_tit = ctk.CTkFont(family=F_LIGHT, size=28)
+        f_txt = ctk.CTkFont(family=F_REG, size=13)
+        f_rot = ctk.CTkFont(family=F_SEMI, size=13)
+        topo = ctk.CTkFrame(j, fg_color="transparent")
+        topo.pack(fill="x", padx=26, pady=(22, 4))
+        try:
+            img = Image.open(recurso("icon.png")).convert("RGBA")
+            ic = ctk.CTkImage(img, size=(56, 56))
+            ctk.CTkLabel(topo, image=ic, text="").pack(side="left", padx=(0, 14))
+        except Exception:
+            pass
+        nomes = ctk.CTkFrame(topo, fg_color="transparent")
+        nomes.pack(side="left")
+        ctk.CTkLabel(nomes, text=APP_NOME, font=f_tit, text_color=BRANCO).pack(anchor="w")
+        ctk.CTkLabel(nomes, text=traduzir(f"Versão {APP_VERSAO}") + " • " + traduzir(self.tipo_instalacao()),
+                     font=f_txt, text_color=CINZA).pack(anchor="w")
+        rodape = ctk.CTkFrame(j, fg_color="transparent")
+        rodape.pack(side="bottom", fill="x", padx=26, pady=(8, 18))
+        corpo = ctk.CTkScrollableFrame(j, fg_color="transparent", scrollbar_button_color="#26324D")
+        corpo.pack(fill="both", expand=True, padx=(12, 6), pady=(6, 0))
+
+        def paragrafo(txt, cor=CINZA, fonte=f_txt, topo_=8):
+            ctk.CTkLabel(corpo, text=txt, font=fonte, text_color=cor, wraplength=440, justify="left").pack(
+                anchor="w", padx=14, pady=(topo_, 0))
+
+        paragrafo("Gerencie seu PS3 com HEN direto do PC: envie jogos pela rede, mexa nos arquivos do console, "
+                  "ative plugins, configure controles, baixe updates, cuide dos troféus, converta jogos para ISO e "
+                  "espelhe a tela da placa de captura com ampliação, HDR e fluidez com IA.", topo_=0)
+        paragrafo("Quem fez", BRANCO, f_rot, 16)
+        paragrafo("Feito por MrKitanoX usando o Claude, da Anthropic.")
+        paragrafo("O que foi usado", BRANCO, f_rot, 16)
+        for nome, para in SOBRE_FEITO_COM:
+            ln = ctk.CTkFrame(corpo, fg_color="transparent")
+            ln.pack(fill="x", padx=14, pady=(6, 0))
+            ctk.CTkLabel(ln, text="•", font=f_rot, text_color="#0070D1").pack(side="left", anchor="n", padx=(0, 8))
+            col = ctk.CTkFrame(ln, fg_color="transparent")
+            col.pack(side="left", fill="x", expand=True)
+            ctk.CTkLabel(col, text=nome, font=f_rot, text_color=BRANCO, wraplength=410, justify="left",
+                         height=18).pack(anchor="w")
+            ctk.CTkLabel(col, text=para, font=f_txt, text_color=CINZA, wraplength=410, justify="left",
+                         height=18).pack(anchor="w")
+        paragrafo("Licença", BRANCO, f_rot, 16)
+        paragrafo("Software livre sob a GNU GPL v3.0: você pode usar, estudar, modificar e redistribuir, desde que "
+                  "as versões modificadas também sejam abertas. As licenças dos outros componentes estão em "
+                  "THIRD_PARTY_NOTICES.md.")
+        paragrafo("O PSTudo não tem nenhuma ligação com a Sony Interactive Entertainment. \"PlayStation\" e \"PS3\" "
+                  "são marcas da Sony.")
+
+        def licencas():
+            for c in (recurso(os.path.join("LICENSES", "THIRD_PARTY_NOTICES.md")), recurso("THIRD_PARTY_NOTICES.md")):
+                if os.path.exists(c):
+                    try:
+                        os.startfile(c)
+                        return
+                    except OSError:
+                        break
+            webbrowser.open(URL_GITHUB + "/blob/main/THIRD_PARTY_NOTICES.md")
+        ctk.CTkButton(rodape, text="Fechar", height=38, width=110, corner_radius=19, fg_color="#0070D1",
+                      hover_color="#1888F0", font=ctk.CTkFont(family=F_SEMI, size=14),
+                      command=j.destroy).pack(side="right")
+        ctk.CTkButton(rodape, text="Página no GitHub", height=38, corner_radius=19, fg_color="#16233F",
+                      hover_color="#20345C", font=f_txt, command=lambda: webbrowser.open(URL_GITHUB)).pack(side="left")
+        ctk.CTkButton(rodape, text="Licenças", height=38, corner_radius=19, fg_color="#16233F",
+                      hover_color="#20345C", font=f_txt, command=licencas).pack(side="left", padx=(8, 0))
 
 
 def tecla_tk_para_nome(keysym):
@@ -8751,11 +9409,13 @@ def tecla_tk_para_nome(keysym):
 def nome_bonito(tecla):
     if not tecla:
         return "—"
+    if tecla == "escape":
+        return "Esc"
     return tecla.upper() if len(tecla) <= 3 else tecla.title()
 
 
 # =============================================================== app
-class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, Trofeus):
+class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, Trofeus, Atualizacao):
     def __init__(self):
         ctk.set_appearance_mode("dark")
         self.root = ctk.CTk()
@@ -8814,6 +9474,7 @@ class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, 
         self.tela_inicio()
         self.root.after(50, self.ler_fila)
         self.root.after(300, self.buscar_ps3)
+        self.root.after(4000, self.procurar_atualizacao_ao_abrir)
         self.root.protocol("WM_DELETE_WINDOW", self.fechar)
 
     def _montar_base(self):
@@ -8832,7 +9493,7 @@ class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, 
     # ---------------- config
     def carregar_cfg(self):
         padrao = {"ip": "", "porta": 21, "usuario": "anonymous", "senha": "", "destino": "Automático", "pular": True}
-        for arq in (CONFIG, CONFIG_ANTIGA):   # aproveita as configurações da versão antiga
+        for arq in (CONFIG,) if PORTATIL else (CONFIG, CONFIG_ANTIGA):   # aproveita as da versão antiga
             try:
                 with open(arq, encoding="utf-8") as f:
                     padrao.update(json.load(f))
@@ -8844,6 +9505,7 @@ class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, 
     def salvar_cfg(self):
         dados = {k: v for k, v in self.cfg.items() if k != "senha"}
         try:
+            os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
             with open(CONFIG, "w", encoding="utf-8") as f:
                 json.dump(dados, f)
         except OSError:
@@ -9312,7 +9974,7 @@ class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, 
         self._janela_cfg = j
         j.title("Configurações")
         f_ = self.p.s / self.escala_base
-        j.geometry(f"{int(420 * f_)}x{int(786 * f_)}")
+        j.geometry(f"{int(440 * f_)}x{int(786 * f_)}")
         j.resizable(False, False)
         j.configure(fg_color="#0B1324")
         j.transient(self.root)
@@ -9320,23 +9982,37 @@ class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, 
 
         fonte_t = ctk.CTkFont(family=F_LIGHT, size=24)
         fonte = ctk.CTkFont(family=F_REG, size=13)
-        ctk.CTkLabel(j, text="Configurações", font=fonte_t, text_color=BRANCO).pack(anchor="w", padx=28, pady=(24, 2))
-        ctk.CTkLabel(j, text="Só mexa aqui se o PS3 não for encontrado sozinho. O IP aparece no PS3 em "
-                             "Configurações › Configurações de Rede › Lista de Configurações e Status da Conexão.",
-                     font=fonte, text_color=CINZA, wraplength=364, justify="left").pack(anchor="w", padx=28,
-                                                                                       pady=(0, 14))
+        fonte_sec = ctk.CTkFont(family=F_SEMI, size=15)
+        ctk.CTkLabel(j, text="Configurações", font=fonte_t, text_color=BRANCO).pack(anchor="w", padx=28, pady=(24, 6))
+        botoes = ctk.CTkFrame(j, fg_color="transparent")
+        botoes.pack(side="bottom", fill="x", padx=28, pady=(10, 18))
+        corpo = ctk.CTkScrollableFrame(j, fg_color="transparent", scrollbar_button_color="#26324D")
+        corpo.pack(fill="both", expand=True, padx=(10, 6))
+        X = 18                                   # margem dentro da área que rola
+
+        def secao(txt, topo=18):
+            ctk.CTkLabel(corpo, text=txt, font=fonte_sec, text_color=BRANCO).pack(anchor="w", padx=X, pady=(topo, 2))
+
+        def explica(txt):
+            ctk.CTkLabel(corpo, text=txt, font=fonte, text_color=CINZA, wraplength=370, justify="left").pack(
+                anchor="w", padx=X, pady=(0, 8))
+
+        # ---- PS3
+        secao("PS3", 0)
+        explica("Só mexa aqui se o PS3 não for encontrado sozinho. O IP aparece no PS3 em "
+                "Configurações › Configurações de Rede › Lista de Configurações e Status da Conexão.")
 
         def campo(rotulo, valor, mostrar=None):
-            ctk.CTkLabel(j, text=rotulo, font=fonte, text_color=CINZA).pack(anchor="w", padx=28)
-            e = ctk.CTkEntry(j, height=36, corner_radius=10, fg_color="#111C33", border_color="#26324D",
+            ctk.CTkLabel(corpo, text=rotulo, font=fonte, text_color=CINZA).pack(anchor="w", padx=X)
+            e = ctk.CTkEntry(corpo, height=36, corner_radius=10, fg_color="#111C33", border_color="#26324D",
                              text_color=BRANCO, font=fonte, show=mostrar)
             e.insert(0, str(valor))
-            e.pack(fill="x", padx=28, pady=(2, 10))
+            e.pack(fill="x", padx=X, pady=(2, 10))
             return e
 
         e_ip = campo("IP do PS3", self.cfg.get("ip", ""))
-        linha = ctk.CTkFrame(j, fg_color="transparent")
-        linha.pack(fill="x", padx=28)
+        linha = ctk.CTkFrame(corpo, fg_color="transparent")
+        linha.pack(fill="x", padx=X)
         ctk.CTkLabel(linha, text="Usuário", font=fonte, text_color=CINZA).grid(row=0, column=0, sticky="w")
         ctk.CTkLabel(linha, text="Senha", font=fonte, text_color=CINZA).grid(row=0, column=1, sticky="w", padx=(12, 0))
         e_usr = ctk.CTkEntry(linha, height=36, corner_radius=10, fg_color="#111C33", border_color="#26324D", font=fonte)
@@ -9348,22 +10024,23 @@ class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, 
         e_pwd.grid(row=1, column=1, sticky="ew", padx=(12, 0))
         linha.grid_columnconfigure((0, 1), weight=1)
 
-        ctk.CTkLabel(j, text="Onde salvar no PS3", font=fonte, text_color=CINZA).pack(anchor="w", padx=28, pady=(12, 0))
-        op = ctk.CTkOptionMenu(j, values=DESTINOS, height=36, corner_radius=10, fg_color="#111C33",
+        ctk.CTkLabel(corpo, text="Onde salvar no PS3", font=fonte, text_color=CINZA).pack(anchor="w", padx=X,
+                                                                                          pady=(12, 0))
+        op = ctk.CTkOptionMenu(corpo, values=DESTINOS, height=36, corner_radius=10, fg_color="#111C33",
                                button_color="#1A2744", button_hover_color="#24365C", font=fonte)
         op.set(self.cfg.get("destino", "Automático"))
-        op.pack(fill="x", padx=28, pady=(2, 12))
-        sw = ctk.CTkSwitch(j, text="Não reenviar o que já está no PS3", font=fonte, progress_color="#0070D1")
+        op.pack(fill="x", padx=X, pady=(2, 12))
+        sw = ctk.CTkSwitch(corpo, text="Não reenviar o que já está no PS3", font=fonte, progress_color="#0070D1")
         if self.cfg.get("pular", True):
             sw.select()
-        sw.pack(anchor="w", padx=28, pady=(2, 8))
-        sw_som = ctk.CTkSwitch(j, text="Tocar um som quando o envio terminar", font=fonte,
+        sw.pack(anchor="w", padx=X, pady=(2, 8))
+        sw_som = ctk.CTkSwitch(corpo, text="Tocar um som quando o envio terminar", font=fonte,
                                progress_color="#0070D1", command=lambda: tocar_som() if sw_som.get() else None)
         if self.cfg.get("som_fim", True):
             sw_som.select()
-        sw_som.pack(anchor="w", padx=28, pady=(2, 10))
-        ln_idioma = ctk.CTkFrame(j, fg_color="transparent")
-        ln_idioma.pack(fill="x", padx=28, pady=(0, 14))
+        sw_som.pack(anchor="w", padx=X, pady=(2, 10))
+        ln_idioma = ctk.CTkFrame(corpo, fg_color="transparent")
+        ln_idioma.pack(fill="x", padx=X, pady=(0, 4))
         ctk.CTkLabel(ln_idioma, text="Idioma", font=fonte, text_color=BRANCO).pack(side="left")
         op_idioma = ctk.CTkOptionMenu(ln_idioma, values=list(IDIOMAS.values()), width=150, height=32, corner_radius=10,
                                       fg_color="#111C33", button_color="#1A2744", button_hover_color="#24365C",
@@ -9372,10 +10049,8 @@ class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, 
         op_idioma.pack(side="right")
 
         # ---- atalhos
-        ctk.CTkLabel(j, text="Atalhos", font=ctk.CTkFont(family=F_SEMI, size=15), text_color=BRANCO).pack(
-            anchor="w", padx=28)
-        ctk.CTkLabel(j, text="Clique no botão e aperte a tecla nova. Esc cancela.", font=fonte,
-                     text_color=CINZA).pack(anchor="w", padx=28, pady=(0, 6))
+        secao("Atalhos")
+        explica("Clique no botão e aperte a tecla nova. Esc cancela.")
         novos = {k: self.atalho(k) for k in ATALHOS_PADRAO}
         botoes_tecla = {}
 
@@ -9395,26 +10070,61 @@ class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, 
             b.focus_set()
 
         for nome, rotulo in ATALHOS_NOMES.items():
-            ln = ctk.CTkFrame(j, fg_color="transparent")
-            ln.pack(fill="x", padx=28, pady=2)
+            ln = ctk.CTkFrame(corpo, fg_color="transparent")
+            ln.pack(fill="x", padx=X, pady=2)
             ctk.CTkLabel(ln, text=rotulo, font=fonte, text_color=BRANCO).pack(side="left")
             b = ctk.CTkButton(ln, text=nome_bonito(novos[nome]), width=96, height=32, corner_radius=10,
                               fg_color="#16233F", hover_color="#20345C", font=ctk.CTkFont(family=F_SEMI, size=13),
                               command=lambda n=nome: capturar(n))
             b.pack(side="right")
             botoes_tecla[nome] = b
+        ln_glob = ctk.CTkFrame(corpo, fg_color="transparent")
+        ln_glob.pack(fill="x", padx=X, pady=(10, 2))
+        ctk.CTkLabel(ln_glob, text="Com outra janela em foco", font=fonte, text_color=BRANCO).pack(side="left")
+        op_glob = ctk.CTkOptionMenu(ln_glob, values=list(ATALHOS_GLOBAIS), width=150, height=32, corner_radius=10,
+                                    fg_color="#111C33", button_color="#1A2744", button_hover_color="#24365C",
+                                    font=fonte)
+        op_glob.set(self.atalho_global())
+        op_glob.pack(side="right")
+        explica("Essas teclas + o atalho funcionam mesmo com o Discord ou o navegador em foco "
+                "(ampliação, fluidez, gravação e comparador).")
+
+        def restaurar():
+            novos.update(ATALHOS_PADRAO)
+            for k, b_ in botoes_tecla.items():
+                b_.configure(text=nome_bonito(novos[k]))
+            op_glob.set(ATALHO_GLOBAL_PADRAO)
+        ctk.CTkButton(corpo, text="Restaurar os atalhos padrão", height=32, corner_radius=16, fg_color="transparent",
+                      border_width=1, border_color="#3A4660", hover_color="#1A2744", font=fonte,
+                      command=restaurar).pack(anchor="w", padx=X, pady=(0, 4))
+
+        # ---- atualizações e sobre
+        secao("Atualizações")
+        explica(traduzir(f"Versão {APP_VERSAO}") + " • " + traduzir(self.tipo_instalacao()))
+        sw_atu = ctk.CTkSwitch(corpo, text="Procurar atualizações ao abrir o PSTudo", font=fonte,
+                               progress_color="#0070D1")
+        if self.cfg.get("atualizar_auto", True):
+            sw_atu.select()
+        sw_atu.pack(anchor="w", padx=X, pady=(2, 10))
+        ln_atu = ctk.CTkFrame(corpo, fg_color="transparent")
+        ln_atu.pack(fill="x", padx=X, pady=(0, 10))
+        ctk.CTkButton(ln_atu, text="Procurar atualização agora", height=36, corner_radius=18, fg_color="#16233F",
+                      hover_color="#20345C", font=fonte,
+                      command=lambda: self.procurar_atualizacao(manual=True)).pack(side="left")
+        ctk.CTkButton(ln_atu, text="Sobre o PSTudo", height=36, corner_radius=18, fg_color="#16233F",
+                      hover_color="#20345C", font=fonte, command=self.abrir_sobre).pack(side="right")
 
         def salvar():
             self.cfg.update(ip=e_ip.get().strip(), usuario=e_usr.get().strip() or "anonymous",
-                            senha=e_pwd.get(), destino=op.get(), pular=bool(sw.get()), som_fim=bool(sw_som.get()))
+                            senha=e_pwd.get(), destino=op.get(), pular=bool(sw.get()), som_fim=bool(sw_som.get()),
+                            atualizar_auto=bool(sw_atu.get()), atalho_global=op_glob.get())
             novo_idioma = next((k for k, v in IDIOMAS.items() if v == op_idioma.get()), "pt")
             mudou_idioma = novo_idioma != IDIOMA["atual"]
             self.cfg["idioma"] = novo_idioma
             for k, v in novos.items():
                 self.cfg[f"atalho_{k}"] = v
             if getattr(self, "tl_gpu", None):
-                self.tl_gpu.trocar_atalhos({"fsr": self.atalho("fsr"), "interp": self.atalho("interp"), "gravar": self.atalho("gravar"),
-                                        "comparar": self.atalho("comparar")})
+                self.tl_gpu.trocar_atalhos(self.atalhos_tela())
             self.salvar_cfg()
             j.destroy()
             if mudou_idioma:                 # refaz a interface já no idioma novo
@@ -9427,8 +10137,6 @@ class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, 
             j.destroy()
             self.buscar_ps3()
 
-        botoes = ctk.CTkFrame(j, fg_color="transparent")
-        botoes.pack(fill="x", padx=28)
         ctk.CTkButton(botoes, text="Procurar de novo", height=40, corner_radius=20, fg_color="transparent",
                       border_width=1, border_color="#3A4660", hover_color="#1A2744", font=fonte,
                       command=procurar).pack(side="left")
@@ -9444,6 +10152,16 @@ class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, 
     def atalho(self, nome):
         return self.cfg.get(f"atalho_{nome}", ATALHOS_PADRAO[nome])
 
+    def atalho_global(self):
+        g = self.cfg.get("atalho_global", ATALHO_GLOBAL_PADRAO)
+        return g if g in ATALHOS_GLOBAIS else ATALHO_GLOBAL_PADRAO
+
+    def atalhos_tela(self):
+        """Teclas da tela cheia, com os modificadores dos atalhos globais em "global"."""
+        d = {k: self.atalho(k) for k in ATALHOS_PADRAO}
+        d["global"] = ATALHOS_GLOBAIS[self.atalho_global()]
+        return d
+
     def nome_tecla(self, nome):
         return nome_bonito(self.atalho(nome))
 
@@ -9452,17 +10170,24 @@ class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, 
         if foco is not None and foco.winfo_class() in ("Entry", "Text"):
             return  # digitando em um campo
         nome = tecla_tk_para_nome(e.keysym)
+        if not nome or modificadores_presos(ATALHOS_GLOBAIS[self.atalho_global()], e.state & 0x4, e.state & 0x1,
+                                            e.state & 0x20000):
+            return                           # sem tecla, ou já chega pelo atalho global
         gpu = getattr(self, "tl_gpu", None)
-        if gpu and nome and not (e.state & 0x4 and e.state & 0x1):   # tela cheia aberta e o app em foco
+        if gpu:                              # tela cheia aberta e o app em foco
             if nome == self.atalho("fsr"):
                 return gpu.alternar_fsr()
             if nome == self.atalho("interp"):
                 return gpu.proxima_interp()
             if nome == self.atalho("comparar"):
                 return gpu.alternar_comparar()
-        if nome and nome == self.atalho("gravar") and self.aba == "tela" and getattr(self, "tl_cap", None) \
-                and not (e.state & 0x4 and e.state & 0x1):
-            return self.tl_gravar()
+            if nome == self.atalho("tela_cheia"):
+                return gpu.fechar()
+        if self.aba == "tela" and getattr(self, "tl_cap", None):
+            if nome == self.atalho("gravar"):
+                return self.tl_gravar()
+            if nome == self.atalho("tela_cheia") and not gpu and not self.tl_cheia:
+                return self.tl_tela_cheia()
 
     # ---------------- janela maximizada / redimensionada: a interface acompanha o tamanho
     def _janela_mudou(self, e):

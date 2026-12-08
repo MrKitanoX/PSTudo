@@ -29,7 +29,7 @@
 | **Controle remoto** | Botão 🎮 no topo: liga e desliga quando quiser o uso do controle ligado no PC (Xbox/XInput, DualShock 4, DualSense…) para controlar o PS3 pela rede, pelo controle virtual do webMAN MOD. Funciona no XMB e nos jogos. Limite do webMAN: o analógico vai inclinado até o fim (8 direções), um por vez. |
 | **Troféus** | Lista os jogos com troféus de cada usuário do PS3, com nome, tipo e o que já foi ganho, e destrava localmente os troféus marcados. O botão **Data e hora** muda a data e a hora dos troféus ganhos que ainda não foram para a PSN, só no console. Antes de gravar, faz backup no PC (ou no celular) e confere se a assinatura atual dos troféus bate com o cálculo do PSTudo; se não bater, não mexe em nada. O botão **Desfazer** volta ao backup. **Não sincronize com a PSN depois de destravar**: a Sony pode banir a conta. |
 | **Console** | Reiniciar e desligar o PS3. Ativar e desativar plugins **só até reiniciar**, sem mexer no `boot_plugins.txt`. Instalar o [XPAD Revolution](https://github.com/GabaRSk/XPAD-Revolution) e deixá-lo ligando sozinho 15 s depois do HEN (pelo `autoexec.bat` do webMAN), ajustar o analógico, ver e registrar controles no `xpad_devices.txt` (registrados à esquerda, disponíveis no PC à direita) e desinstalar o XPAD por completo se algo der errado. |
-| **Tela** | Espelha a placa de captura com áudio, que continua ligada enquanto você usa as outras abas. A tela cheia é desenhada pela placa de vídeo, sincronizada com o monitor (sem rasgos), com **FSR 1** completo (ampliação EASU + nitidez RCAS), correção automática da faixa de cor (RGB limitado do PS3) e captura sem compressão quando a placa aguenta. O botão ⏺ **grava** o que chega da placa (vídeo e áudio) num `.mp4` em `Vídeos\PSTudo`, usando o codificador da placa de vídeo (NVIDIA NVENC, AMD AMF ou Intel Quick Sync). A placa pode ser lida pelo **Media Foundation**, a leitura mais nova do Windows, com menos atraso. A **fluidez com IA** usa a rede neural **RIFE** rodando na própria placa de vídeo para criar os quadros que faltam (x2 a x6 os quadros do jogo, ou no Hz nativo do monitor). Não trava quando você transmite no Discord ou no OBS. |
+| **Tela** | Espelha a placa de captura com áudio, que continua ligada enquanto você usa as outras abas. A tela cheia é desenhada pela placa de vídeo em **DirectX 12**, sincronizada com o monitor (sem rasgos), com ampliação **FSR 1** completo (EASU + nitidez RCAS) ou **RTX Video Super Resolution** nas GeForce RTX, **RTX Video HDR** nos monitores HDR, correção automática da faixa de cor (RGB limitado do PS3) e captura sem compressão quando a placa aguenta. O botão ⏺ **grava** o que chega da placa (vídeo e áudio) num `.mp4` em `Vídeos\PSTudo`, usando o codificador da placa de vídeo (NVIDIA NVENC, AMD AMF ou Intel Quick Sync). A placa pode ser lida pelo **Media Foundation**, a leitura mais nova do Windows, com menos atraso. A **fluidez com IA** usa a rede neural **RIFE** rodando na própria placa de vídeo para criar os quadros que faltam (x2 a x6 os quadros do jogo, ou no Hz nativo do monitor). Não trava quando você transmite no Discord ou no OBS. |
 
 <p align="center">
   <img src="docs/imagens/enviando.png" width="400" alt="Enviando jogos">
@@ -55,11 +55,13 @@ Também existe o **PSTudo para Android** (`PSTudo.apk` na página de [Releases](
 
 - **PS3 com HEN** e o **[webMAN MOD](https://github.com/aldostools/webMAN-MOD)** instalado. O PSTudo conversa com o console pelo FTP e pelos comandos web do webMAN.
 - PC com **Windows 10 ou 11**, na **mesma rede** do PS3. O cabo de rede no PS3 deixa os envios bem mais rápidos.
-- Opcional, para a aba **Tela**: uma placa de captura ligada no PC e uma placa de vídeo com OpenGL 3.3 para a tela cheia (OpenGL 4.3 deixa a fluidez com IA mais rápida). A fluidez com IA pede uma placa de vídeo dedicada; nas mais simples, use a precisão **Leve**.
+- Opcional, para a aba **Tela**: uma placa de captura ligada no PC e uma placa de vídeo com DirectX 12 para a tela cheia (sem ela, o PSTudo usa o OpenGL 3.3). A fluidez com IA ainda roda no OpenGL (4.3 deixa ela mais rápida). A fluidez com IA pede uma placa de vídeo dedicada; nas mais simples, use a precisão **Leve**.
 
 ## Como usar
 
-1. Baixe o `PSTudo.exe` na página de [Releases](../../releases) e abra.
+1. Na página de [Releases](../../releases), baixe uma das versões:
+   - **Instalador** (`PSTudo-Setup-<versão>.exe`): instala só para o seu usuário, sem pedir administrador, e cria o atalho no menu Iniciar.
+   - **Portátil** (`PSTudo-<versão>-Portatil.zip`): descompacte onde quiser (até num pendrive) e abra o `PSTudo.exe`. As configurações, o registro, o ffmpeg e os backups ficam na pasta `dados`, ao lado do programa.
    - O Windows pode mostrar "O Windows protegeu o computador", porque o programa não tem assinatura digital. Clique em **Mais informações** e depois em **Executar assim mesmo**.
 2. Ligue o PS3, ative o HEN e espere o webMAN carregar. O PSTudo encontra o console sozinho e mostra **PS3 conectado**.
 3. Escolha uma pasta de jogo, uma ISO ou um PKG e clique em **Enviar para o PS3**.
@@ -68,16 +70,19 @@ Se o PS3 não for encontrado, clique no ⚙ e digite o IP do console.
 
 A janela pode ser maximizada: a interface aumenta junto.
 
-### Atalhos (dá para trocar no ⚙)
+O PSTudo procura uma versão nova no GitHub uma vez por dia ao abrir (dá para desligar no ⚙). Quando sai uma, ele pergunta, baixa, confere o arquivo, fecha e abre de novo já atualizado, tanto no instalador quanto no portátil. No ⚙ também ficam o botão **Procurar atualização agora** e a página **Sobre o PSTudo**.
+
+### Atalhos (todos dá para trocar no ⚙)
 
 | Tecla | O que faz |
 |---|---|
-| `F` | Liga e desliga o FSR (na tela cheia da aba Tela) |
+| `F11` | Abre e fecha a tela cheia (aba Tela) |
+| `Esc` | Sai da tela cheia (o clique duplo também) |
+| `F` | Liga e desliga a ampliação (FSR 1 ou RTX Video, na tela cheia da aba Tela) |
 | `I` | Troca a fluidez com IA (na tela cheia da aba Tela) |
 | `R` | Começa e para a gravação (aba Tela) |
 | `C` | Comparador: divide a tela cheia, metade sem filtros e metade com filtros |
-| `Ctrl` + `Shift` + `F` / `I` / `R` / `C` | O mesmo, mas funciona com qualquer janela em foco (Discord, navegador…) |
-| `Esc` | Sai da tela cheia |
+| `Ctrl` + `Shift` + `F` / `I` / `R` / `C` | O mesmo, mas funciona com qualquer janela em foco (Discord, navegador…). A combinação pode ser `Ctrl` + `Shift`, `Ctrl` + `Alt`, `Alt` + `Shift` ou desligada |
 
 ## Rodar pelo código ou gerar o .exe
 
@@ -90,7 +95,13 @@ python -m pip install -r requirements.txt
 python pstudo.py
 ```
 
-Para gerar o `PSTudo.exe`, rode o `build.bat`. O arquivo sai na pasta `dist`.
+Para gerar o instalador e a versão portátil, rode o `build.bat`. Ele precisa também do **Visual Studio 2022** com C++ (para o motor DirectX 12 da tela cheia, em `tela/`) e do **[Inno Setup 6](https://jrsoftware.org/isdl.php)**. Saem na pasta `dist`:
+
+- `PSTudo-Setup-<versão>.exe`: o instalador;
+- `PSTudo-<versão>-Portatil.zip`: a versão portátil;
+- `PSTudo\`: a pasta do programa, a mesma das duas.
+
+Para publicar uma versão nova, mude `APP_VERSAO` no `pstudo.py` e anexe os dois arquivos à release no GitHub (tag `v<versão>`). A atualização de dentro do app procura exatamente esses nomes.
 
 ## Perguntas comuns
 
@@ -118,7 +129,8 @@ O PS3 manda RGB Limitado por padrão. Em **Imagem › Faixa de cor**, deixe **Au
 ## Créditos
 
 - **[makeps3iso](https://github.com/bucanero/ps3iso-utils)**, por Estwald, com builds mantidos por bucanero (GPLv3). O código e o executável estão em [`third_party/ps3iso-utils`](third_party/ps3iso-utils).
-- **AMD FidelityFX FSR 1** (MIT): EASU e RCAS adaptados para a ampliação e a nitidez da tela cheia.
+- **AMD FidelityFX FSR 1** (MIT): EASU e RCAS adaptados para a ampliação e a nitidez da tela cheia (GLSL e HLSL).
+- **NVIDIA RTX Video**: Super Resolution e HDR ligados pelo driver da NVIDIA (nenhum arquivo da NVIDIA vem junto).
 - **[RIFE](https://github.com/hzwer/Practical-RIFE)** (Real-Time Intermediate Flow Estimation), por hzwer (MIT), com os pesos da versão 4.6 convertidos do **[rife-ncnn-vulkan](https://github.com/nihui/rife-ncnn-vulkan)** de nihui (MIT). A rede roda em shaders OpenGL escritos para o PSTudo (`pstudo_ia.py`).
 - **[XPAD Revolution](https://github.com/GabaRSk/XPAD-Revolution)**, por GabaRSk. É baixado do GitHub oficial na hora da instalação e não vem junto com o PSTudo.
 - **[webMAN MOD](https://github.com/aldostools/webMAN-MOD)**, por aldostools, que é o que roda no PS3.

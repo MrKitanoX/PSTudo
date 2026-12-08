@@ -1,0 +1,30 @@
+// Ícone e versão do PSTudoTela.exe
+#include <winres.h>
+
+1 ICON "..\\..\\assets\\icon.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILEFLAGSMASK 0x3fL
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "041604b0"
+        BEGIN
+            VALUE "CompanyName", "MrKitanoX"
+            VALUE "FileDescription", "PSTudo - motor DirectX 12 da aba Tela"
+            VALUE "FileVersion", "1.0.0"
+            VALUE "LegalCopyright", "GPL-3.0"
+            VALUE "OriginalFilename", "PSTudoTela.exe"
+            VALUE "ProductName", "PSTudo"
+            VALUE "ProductVersion", "1.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x416, 1200
+    END
+END

@@ -10,6 +10,11 @@ build/
 dist/
 *.spec
 
+# Motor DirectX 12 (tela/build.bat)
+tela/bin/
+tela/obj/
+tela/src/gerado/
+
 # Sistema
 Thumbs.db
 desktop.ini

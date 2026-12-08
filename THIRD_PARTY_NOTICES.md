@@ -9,9 +9,16 @@
   `x86_64-w64-mingw32-gcc -O2 -s -D__MSVCRT__ makeps3iso.c -o makeps3iso.exe`).
 - Versão do código: ver `third_party/ps3iso-utils/VERSAO.txt`.
 
+## NVIDIA RTX Video (Super Resolution e HDR)
+
+O motor `tela/PSTudoTela.exe` liga o RTX Video pelas extensões do processador de vídeo do Direct3D 11 que o
+próprio driver da NVIDIA oferece (`VideoProcessorSetStreamExtension`). Nenhum arquivo, SDK ou biblioteca da
+NVIDIA vem junto com o PSTudo: sem uma GeForce RTX com driver atualizado, a tela cheia usa o FSR 1.
+
 ## AMD FidelityFX Super Resolution 1.0 (EASU e RCAS)
 
-Os shaders de ampliação e nitidez da tela cheia (`FS_ESCALA` e `FS_RCAS` em `pstudo.py`) são adaptações do EASU e do RCAS do FSR 1.
+Os shaders de ampliação e nitidez da tela cheia (`FS_ESCALA` e `FS_RCAS` em `pstudo.py`, para o OpenGL, e
+`Easu` e `Rcas` em `tela/shaders/processa.hlsl`, para o motor DirectX 12) são adaptações do EASU e do RCAS do FSR 1.
 
 ```
 Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved.
@@ -117,3 +124,4 @@ SOFTWARE.
 | ModernGL / glcontext | MIT |
 | PyCryptodome | BSD-2-Clause / Domínio público |
 | PyInstaller (ferramenta de build) | GPL 2.0 com exceção para programas gerados |
+| Inno Setup (gera o instalador) | Licença do Inno Setup (uso livre, inclusive comercial) |
