@@ -37,7 +37,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageTk
 APP_NOME = "PSTudo"
 # Media Foundation: as "transformações na placa de vídeo" do OpenCV impedem muitas placas de captura de abrir
 os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
-APP_VERSAO = "1.5.0"
+APP_VERSAO = "1.6.0"
 
 
 def _pasta_dados():
@@ -1128,11 +1128,16 @@ class Extras:
 
     def _pintar_abas(self):
         p = self.p
-        self.c.itemconfig(self.aba_sel, image=self.aba_sel_img[self.aba])
-        self.c.coords(self.aba_sel, p.px(self.aba_pos[self.aba]), p.px(56))
+        if self.aba in self.aba_sel_img:
+            self.c.itemconfig(self.aba_sel, image=self.aba_sel_img[self.aba], state="normal")
+            self.c.coords(self.aba_sel, p.px(self.aba_pos[self.aba]), p.px(56))
+        else:                                   # configurações: nenhuma aba marcada, o ⚙ fica aceso
+            self.c.itemconfig(self.aba_sel, state="hidden")
         for k, tx in self.aba_tx.items():
             self.c.itemconfig(tx, fill="#0B1426" if k == self.aba else CINZA)
             self.c.tag_raise(tx)
+        if getattr(self, "eng", None):
+            self.c.itemconfig(self.eng, image=self.eng_on if self.aba == "config" else self.eng_n)
 
     def trocar_aba(self, k):
         if self.op_ativa or k == self.aba:
@@ -1145,7 +1150,7 @@ class Extras:
     def _mostrar_aba(self, k):
         {"enviar": self._tela_enviar, "arquivos": self.tela_arquivos, "rap": self.tela_rap,
          "console": self.tela_console, "tela": self.tela_espelho,
-         "updates": self.tela_updates, "trofeus": self.tela_trofeus}[k]()
+         "updates": self.tela_updates, "trofeus": self.tela_trofeus, "config": self.tela_config}[k]()
 
     def _tela_enviar(self):
         """Aba Enviar jogos: progresso se estiver enviando, resultado pendente, ou a tela inicial."""
@@ -9325,73 +9330,6 @@ class Atualizacao:
                           "-File", script], creationflags=0x08000000, close_fds=True)
 
     # ---- página Sobre
-    def abrir_sobre(self):
-        import webbrowser
-        j = self._janela("Sobre o PSTudo", 520, 680)
-        f_tit = ctk.CTkFont(family=F_LIGHT, size=28)
-        f_txt = ctk.CTkFont(family=F_REG, size=13)
-        f_rot = ctk.CTkFont(family=F_SEMI, size=13)
-        topo = ctk.CTkFrame(j, fg_color="transparent")
-        topo.pack(fill="x", padx=26, pady=(22, 4))
-        try:
-            img = Image.open(recurso("icon.png")).convert("RGBA")
-            ic = ctk.CTkImage(img, size=(56, 56))
-            ctk.CTkLabel(topo, image=ic, text="").pack(side="left", padx=(0, 14))
-        except Exception:
-            pass
-        nomes = ctk.CTkFrame(topo, fg_color="transparent")
-        nomes.pack(side="left")
-        ctk.CTkLabel(nomes, text=APP_NOME, font=f_tit, text_color=BRANCO).pack(anchor="w")
-        ctk.CTkLabel(nomes, text=traduzir(f"Versão {APP_VERSAO}") + " • " + traduzir(self.tipo_instalacao()),
-                     font=f_txt, text_color=CINZA).pack(anchor="w")
-        rodape = ctk.CTkFrame(j, fg_color="transparent")
-        rodape.pack(side="bottom", fill="x", padx=26, pady=(8, 18))
-        corpo = ctk.CTkScrollableFrame(j, fg_color="transparent", scrollbar_button_color="#26324D")
-        corpo.pack(fill="both", expand=True, padx=(12, 6), pady=(6, 0))
-
-        def paragrafo(txt, cor=CINZA, fonte=f_txt, topo_=8):
-            ctk.CTkLabel(corpo, text=txt, font=fonte, text_color=cor, wraplength=440, justify="left").pack(
-                anchor="w", padx=14, pady=(topo_, 0))
-
-        paragrafo("Gerencie seu PS3 com HEN direto do PC: envie jogos pela rede, mexa nos arquivos do console, "
-                  "ative plugins, configure controles, baixe updates, cuide dos troféus, converta jogos para ISO e "
-                  "espelhe a tela da placa de captura com ampliação, HDR e fluidez com IA.", topo_=0)
-        paragrafo("Quem fez", BRANCO, f_rot, 16)
-        paragrafo("Feito por MrKitanoX usando o Claude, da Anthropic.")
-        paragrafo("O que foi usado", BRANCO, f_rot, 16)
-        for nome, para in SOBRE_FEITO_COM:
-            ln = ctk.CTkFrame(corpo, fg_color="transparent")
-            ln.pack(fill="x", padx=14, pady=(6, 0))
-            ctk.CTkLabel(ln, text="•", font=f_rot, text_color="#0070D1").pack(side="left", anchor="n", padx=(0, 8))
-            col = ctk.CTkFrame(ln, fg_color="transparent")
-            col.pack(side="left", fill="x", expand=True)
-            ctk.CTkLabel(col, text=nome, font=f_rot, text_color=BRANCO, wraplength=410, justify="left",
-                         height=18).pack(anchor="w")
-            ctk.CTkLabel(col, text=para, font=f_txt, text_color=CINZA, wraplength=410, justify="left",
-                         height=18).pack(anchor="w")
-        paragrafo("Licença", BRANCO, f_rot, 16)
-        paragrafo("Software livre sob a GNU GPL v3.0: você pode usar, estudar, modificar e redistribuir, desde que "
-                  "as versões modificadas também sejam abertas. As licenças dos outros componentes estão em "
-                  "THIRD_PARTY_NOTICES.md.")
-        paragrafo("O PSTudo não tem nenhuma ligação com a Sony Interactive Entertainment. \"PlayStation\" e \"PS3\" "
-                  "são marcas da Sony.")
-
-        def licencas():
-            for c in (recurso(os.path.join("LICENSES", "THIRD_PARTY_NOTICES.md")), recurso("THIRD_PARTY_NOTICES.md")):
-                if os.path.exists(c):
-                    try:
-                        os.startfile(c)
-                        return
-                    except OSError:
-                        break
-            webbrowser.open(URL_GITHUB + "/blob/main/THIRD_PARTY_NOTICES.md")
-        ctk.CTkButton(rodape, text="Fechar", height=38, width=110, corner_radius=19, fg_color="#0070D1",
-                      hover_color="#1888F0", font=ctk.CTkFont(family=F_SEMI, size=14),
-                      command=j.destroy).pack(side="right")
-        ctk.CTkButton(rodape, text="Página no GitHub", height=38, corner_radius=19, fg_color="#16233F",
-                      hover_color="#20345C", font=f_txt, command=lambda: webbrowser.open(URL_GITHUB)).pack(side="left")
-        ctk.CTkButton(rodape, text="Licenças", height=38, corner_radius=19, fg_color="#16233F",
-                      hover_color="#20345C", font=f_txt, command=licencas).pack(side="left", padx=(8, 0))
 
 
 def tecla_tk_para_nome(keysym):
@@ -9460,6 +9398,7 @@ class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, 
         # tamanho fixo pedido pelo app (sem a escala automática do CTk): assim, ao sair do "maximizado",
         # a janela volta ao tamanho normal em vez de ficar do tamanho da interface ampliada
         tk.Wm.wm_geometry(self.root, f"{p.px(W)}x{p.px(H)}")
+        self._tam_normal = (p.px(W), p.px(H))
         tk.Wm.wm_minsize(self.root, int(p.px(W) * 0.6), int(p.px(H) * 0.6))
         self.root.bind("<Configure>", self._janela_mudou, add="+")
         # em segundo plano: fundo já no tamanho da tela inteira, para o maximizar não travar
@@ -9475,6 +9414,7 @@ class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, 
         self.root.after(50, self.ler_fila)
         self.root.after(300, self.buscar_ps3)
         self.root.after(4000, self.procurar_atualizacao_ao_abrir)
+        self.root.after(3000, self._cfg_preparar)
         self.root.protocol("WM_DELETE_WINDOW", self.fechar)
 
     def _montar_base(self):
@@ -9532,8 +9472,11 @@ class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, 
         self.eng_h = p.ret(44, 44, 22, (30, 44, 74, 235), outline=(255, 255, 255, 120), largura=1)
         self.eng = c.create_image(p.px(gx), p.px(56), image=self.eng_n, tags=("eng",))
         c.create_text(p.px(gx), p.px(56), text="⚙", fill=BRANCO, font=(F_SYM, -p.px(19)), tags=("eng",))
-        c.tag_bind("eng", "<Enter>", lambda e: (c.itemconfig(self.eng, image=self.eng_h), c.config(cursor="hand2")))
-        c.tag_bind("eng", "<Leave>", lambda e: (c.itemconfig(self.eng, image=self.eng_n), c.config(cursor="")))
+        self.eng_on = p.ret(44, 44, 22, AZUL + (255,), outline=(255, 255, 255, 90), largura=1)
+        c.tag_bind("eng", "<Enter>", lambda e: (self.aba != "config" and c.itemconfig(self.eng, image=self.eng_h),
+                                                c.config(cursor="hand2")))
+        c.tag_bind("eng", "<Leave>", lambda e: (c.itemconfig(self.eng, image=self.eng_on if self.aba == "config"
+                                                             else self.eng_n), c.config(cursor="")))
         c.tag_bind("eng", "<Button-1>", lambda e: self.abrir_config())
         # botão do controle remoto (usar o controle do PC no PS3)
         px_ = gx - 44 - 10
@@ -9606,6 +9549,17 @@ class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, 
 
     # ---------------- telas
     def limpar(self):
+        # saindo da página de configurações: salva o campo que estava sendo digitado e guarda a rolagem
+        sair, self._cfg_ao_sair = getattr(self, "_cfg_ao_sair", None), None
+        if sair:
+            sair()
+        corpo, self.cfg_corpo = getattr(self, "cfg_corpo", None), None
+        if corpo is not None:
+            try:
+                self._cfg_rolagem = corpo._parent_canvas.yview()[0]
+            except Exception:
+                pass
+        self._capturando = None
         self.c.delete("view")
         self.btn_enviar = None
         self.vendo_envio = False
@@ -9965,184 +9919,347 @@ class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, 
 
     # ---------------- configurações
     def abrir_config(self):
+        """O ⚙ abre as configurações dentro do próprio app; clicar de novo volta para a aba de antes."""
+        if self.aba == "config":
+            return self.trocar_aba(getattr(self, "_aba_antes_cfg", "enviar"))
         if self.enviando:
+            return self._aviso_app("Espere o envio terminar para mexer nas configurações", "#FBBF24")
+        self._aba_antes_cfg = self.aba
+        self._cfg_rolagem = 0.0
+        self.trocar_aba("config")
+
+    CFG_CAIXA = (48, 116, 864, 466)
+
+    def tela_config(self):
+        """Página de configurações: cartões um embaixo do outro, tudo salvo na hora."""
+        self.limpar()
+        p, c = self.p, self.c
+        x0, y0, w, h = self.CFG_CAIXA
+        c.create_image(p.px(x0 + w / 2), p.px(y0 + h / 2), tags="view",
+                       image=p.ret(w, h, 20, PAINEL_RGB + (255,), outline=(255, 255, 255, 30), largura=1))
+        pag = self._cfg_pagina()
+        c.create_window(p.px(x0 + 14), p.px(y0 + 14), window=pag["painel"], anchor="nw", tags="view")
+        pag["refrescar"]()
+        self._cfg_ao_sair = pag["salvar_ps3"]
+        self.cfg_corpo = corpo = pag["corpo"]
+        pos = getattr(self, "_cfg_rolagem", 0.0) or 0.0     # ao redimensionar, volta para onde estava
+
+        def rolar():
+            if corpo.winfo_exists():
+                corpo._parent_canvas.configure(scrollregion=corpo._parent_canvas.bbox("all"))
+                corpo._parent_canvas.yview_moveto(pos)
+        self.root.after_idle(rolar)
+
+    def _cfg_pagina(self):
+        """A página fica pronta guardada: abrir de novo é só mostrar (refeita se mudar o tamanho ou o idioma)."""
+        pag = getattr(self, "_cfg_cache", None)
+        if pag and pag["painel"].winfo_exists() and pag["escala"] == self.p.s and pag["idioma"] == IDIOMA["atual"]:
+            return pag
+        self._cfg_descartar()
+        self._cfg_cache = pag = self._cfg_montar()
+        return pag
+
+    def _cfg_descartar(self):
+        pag, self._cfg_cache = getattr(self, "_cfg_cache", None), None
+        if pag:
+            try:
+                pag["painel"].destroy()
+            except Exception:
+                pass
+
+    def _cfg_preparar(self):
+        """Monta a página de configurações escondida, com o app parado, para o ⚙ abrir na hora."""
+        if self.aba == "config" or self.op_ativa or getattr(self, "_cfg_cache", None):
             return
-        if getattr(self, "_janela_cfg", None) and self._janela_cfg.winfo_exists():
-            self._janela_cfg.focus()
-            return
-        j = ctk.CTkToplevel(self.root)
-        self._janela_cfg = j
-        j.title("Configurações")
-        f_ = self.p.s / self.escala_base
-        j.geometry(f"{int(440 * f_)}x{int(786 * f_)}")
-        j.resizable(False, False)
-        j.configure(fg_color="#0B1324")
-        j.transient(self.root)
-        j.after(150, j.grab_set)
+        try:
+            self._cfg_pagina()
+        except Exception as e:
+            registrar(f"Configurações: não deu para preparar a página ({e})")
 
-        fonte_t = ctk.CTkFont(family=F_LIGHT, size=24)
-        fonte = ctk.CTkFont(family=F_REG, size=13)
-        fonte_sec = ctk.CTkFont(family=F_SEMI, size=15)
-        ctk.CTkLabel(j, text="Configurações", font=fonte_t, text_color=BRANCO).pack(anchor="w", padx=28, pady=(24, 6))
-        botoes = ctk.CTkFrame(j, fg_color="transparent")
-        botoes.pack(side="bottom", fill="x", padx=28, pady=(10, 18))
-        corpo = ctk.CTkScrollableFrame(j, fg_color="transparent", scrollbar_button_color="#26324D")
-        corpo.pack(fill="both", expand=True, padx=(10, 6))
-        X = 18                                   # margem dentro da área que rola
+    def _cfg_montar(self):
+        import webbrowser
+        p = self.p
+        _x0, _y0, w, h = self.CFG_CAIXA
+        painel = ctk.CTkFrame(self.root, fg_color=PAINEL, corner_radius=0, width=w - 28, height=h - 28)
+        painel.pack_propagate(False)
 
-        def secao(txt, topo=18):
-            ctk.CTkLabel(corpo, text=txt, font=fonte_sec, text_color=BRANCO).pack(anchor="w", padx=X, pady=(topo, 2))
+        f_txt = ctk.CTkFont(family=F_REG, size=12)
+        px = p.px
 
-        def explica(txt):
-            ctk.CTkLabel(corpo, text=txt, font=fonte, text_color=CINZA, wraplength=370, justify="left").pack(
-                anchor="w", padx=X, pady=(0, 8))
+        # textos e caixas simples do Tk (os do CTk se redesenham a cada mudança e deixavam a página lenta)
+        def rot(pai_, txt, tam=12, cor=CINZA, fam=F_REG, wrap=0, bg=CARD):
+            return tk.Label(pai_, text=traduzir(txt), bg=bg, fg=cor, font=(fam, -px(tam)), bd=0, padx=0, pady=0,
+                            wraplength=px(wrap) if wrap else 0, justify="left", anchor="w")
 
-        # ---- PS3
-        secao("PS3", 0)
-        explica("Só mexa aqui se o PS3 não for encontrado sozinho. O IP aparece no PS3 em "
-                "Configurações › Configurações de Rede › Lista de Configurações e Status da Conexão.")
+        def caixa(pai_, bg=CARD):
+            return tk.Frame(pai_, bg=bg, bd=0, highlightthickness=0)
 
-        def campo(rotulo, valor, mostrar=None):
-            ctk.CTkLabel(corpo, text=rotulo, font=fonte, text_color=CINZA).pack(anchor="w", padx=X)
-            e = ctk.CTkEntry(corpo, height=36, corner_radius=10, fg_color="#111C33", border_color="#26324D",
-                             text_color=BRANCO, font=fonte, show=mostrar)
+        # ---- topo fixo: título, aviso de salvo e voltar
+        topo = caixa(painel, PAINEL)
+        topo.pack(fill="x", padx=(px(10), px(12)), pady=(px(2), 0))
+        rot(topo, "Configurações", 24, BRANCO, F_LIGHT, bg=PAINEL).pack(side="left")
+        rot(topo, "As mudanças são salvas na hora.", bg=PAINEL).pack(side="left", padx=(px(14), 0), pady=(px(8), 0))
+        self._cn_btn(topo, "Voltar", self.abrir_config, largura=96).pack(side="right")
+        lbl_salvo = rot(topo, "", 13, "#34D399", F_SEMI, bg=PAINEL)
+        lbl_salvo.pack(side="right", padx=px(12))
+
+        corpo = ctk.CTkScrollableFrame(painel, fg_color="transparent", corner_radius=0,
+                                       scrollbar_button_color="#26324D", scrollbar_button_hover_color="#34456A")
+        # a barra de rolagem do CTk se redesenha (com update_idletasks) a cada widget novo: montar tudo
+        # com ela desligada e só mostrar no fim deixa a página abrir na hora
+        corpo._parent_canvas.configure(yscrollcommand=lambda *a: None)
+        self.cfg_corpo = corpo
+
+        def salvo():
+            if not lbl_salvo.winfo_exists():
+                return
+            lbl_salvo.configure(text=traduzir("✓ Salvo"))
+            if getattr(self, "_salvo_job", None):
+                self.root.after_cancel(self._salvo_job)
+            self._salvo_job = self.root.after(1800, lambda: lbl_salvo.winfo_exists() and lbl_salvo.configure(text=""))
+
+        def guardar(**kw):
+            self.cfg.update(kw)
+            self.salvar_cfg()
+            salvo()
+
+        def cartao(titulo, ultimo=False):
+            rot(corpo, titulo, 14, BRANCO, F_SEMI, bg=PAINEL).pack(anchor="w", padx=px(8), pady=(px(16), px(6)))
+            fr = ctk.CTkFrame(corpo, fg_color=CARD, corner_radius=14)
+            fr.pack(fill="x", padx=(2, 10), pady=(0, 14 if ultimo else 0))
+            dentro = caixa(fr)                       # margem para não encostar nos cantos arredondados
+            dentro.pack(fill="x", padx=px(16), pady=px(4))
+            dentro.linhas = 0
+            return dentro
+
+        def linha(card, titulo, desc=None):
+            """Uma opção: texto à esquerda, controle à direita (devolve onde pôr o controle)."""
+            if card.linhas:
+                tk.Frame(card, height=max(1, px(1)), bg="#1A2642").pack(fill="x")
+            card.linhas += 1
+            ln = caixa(card)
+            ln.pack(fill="x", pady=px(9))
+            ctl = caixa(ln)
+            ctl.pack(side="right", padx=(px(16), 0))
+            txt = caixa(ln)
+            txt.pack(side="left", fill="x", expand=True)
+            rot(txt, titulo, 13, BRANCO, F_SEMI).pack(anchor="w")
+            if desc:
+                rot(txt, desc, wrap=440).pack(anchor="w", pady=(px(2), 0))
+            return ctl
+
+        def entrada(pai_, valor, largura, mostrar=None):
+            e = ctk.CTkEntry(pai_, width=largura, height=34, corner_radius=10, fg_color="#111C33",
+                             border_color="#26324D", text_color=BRANCO, font=f_txt, show=mostrar)
             e.insert(0, str(valor))
-            e.pack(fill="x", padx=X, pady=(2, 10))
             return e
 
-        e_ip = campo("IP do PS3", self.cfg.get("ip", ""))
-        linha = ctk.CTkFrame(corpo, fg_color="transparent")
-        linha.pack(fill="x", padx=X)
-        ctk.CTkLabel(linha, text="Usuário", font=fonte, text_color=CINZA).grid(row=0, column=0, sticky="w")
-        ctk.CTkLabel(linha, text="Senha", font=fonte, text_color=CINZA).grid(row=0, column=1, sticky="w", padx=(12, 0))
-        e_usr = ctk.CTkEntry(linha, height=36, corner_radius=10, fg_color="#111C33", border_color="#26324D", font=fonte)
-        e_usr.insert(0, self.cfg.get("usuario", "anonymous"))
-        e_usr.grid(row=1, column=0, sticky="ew")
-        e_pwd = ctk.CTkEntry(linha, height=36, corner_radius=10, fg_color="#111C33", border_color="#26324D",
-                             font=fonte, show="•")
-        e_pwd.insert(0, self.cfg.get("senha", ""))
-        e_pwd.grid(row=1, column=1, sticky="ew", padx=(12, 0))
-        linha.grid_columnconfigure((0, 1), weight=1)
+        def menu(pai_, valores, atual, cmd, largura=200):
+            m = ctk.CTkOptionMenu(pai_, values=valores, width=largura, height=34, corner_radius=10, fg_color="#111C33",
+                                  button_color="#1A2744", button_hover_color="#24365C", font=f_txt,
+                                  dropdown_font=f_txt, command=cmd)
+            m.set(atual)
+            return m
 
-        ctk.CTkLabel(corpo, text="Onde salvar no PS3", font=fonte, text_color=CINZA).pack(anchor="w", padx=X,
-                                                                                          pady=(12, 0))
-        op = ctk.CTkOptionMenu(corpo, values=DESTINOS, height=36, corner_radius=10, fg_color="#111C33",
-                               button_color="#1A2744", button_hover_color="#24365C", font=fonte)
-        op.set(self.cfg.get("destino", "Automático"))
-        op.pack(fill="x", padx=X, pady=(2, 12))
-        sw = ctk.CTkSwitch(corpo, text="Não reenviar o que já está no PS3", font=fonte, progress_color="#0070D1")
-        if self.cfg.get("pular", True):
-            sw.select()
-        sw.pack(anchor="w", padx=X, pady=(2, 8))
-        sw_som = ctk.CTkSwitch(corpo, text="Tocar um som quando o envio terminar", font=fonte,
-                               progress_color="#0070D1", command=lambda: tocar_som() if sw_som.get() else None)
-        if self.cfg.get("som_fim", True):
-            sw_som.select()
-        sw_som.pack(anchor="w", padx=X, pady=(2, 10))
-        ln_idioma = ctk.CTkFrame(corpo, fg_color="transparent")
-        ln_idioma.pack(fill="x", padx=X, pady=(0, 4))
-        ctk.CTkLabel(ln_idioma, text="Idioma", font=fonte, text_color=BRANCO).pack(side="left")
-        op_idioma = ctk.CTkOptionMenu(ln_idioma, values=list(IDIOMAS.values()), width=150, height=32, corner_radius=10,
-                                      fg_color="#111C33", button_color="#1A2744", button_hover_color="#24365C",
-                                      font=fonte)
-        op_idioma.set(IDIOMAS.get(self.cfg.get("idioma", "pt"), "Português"))
-        op_idioma.pack(side="right")
+        def chave(pai_, ligado, cmd):
+            s = ctk.CTkSwitch(pai_, text="", width=46, progress_color="#0070D1", command=cmd)
+            if ligado:
+                s.select()
+            return s
 
-        # ---- atalhos
-        secao("Atalhos")
-        explica("Clique no botão e aperte a tecla nova. Esc cancela.")
-        novos = {k: self.atalho(k) for k in ATALHOS_PADRAO}
-        botoes_tecla = {}
+        # ---- PS3
+        ps3 = cartao("Conexão com o PS3")
+        ctl = linha(ps3, "IP do PS3", "Só mexa aqui se o PS3 não for encontrado sozinho. O IP aparece no PS3 em "
+                                      "Configurações › Configurações de Rede › Lista de Configurações e Status da "
+                                      "Conexão.")
+        e_ip = entrada(ctl, self.cfg.get("ip", ""), 200)
+        e_ip.pack()
+        ctl = linha(ps3, "Usuário e senha", "Do servidor FTP do webMAN. Quase sempre fica como está.")
+        e_usr = entrada(ctl, self.cfg.get("usuario", "anonymous"), 120)
+        e_usr.pack(side="left")
+        e_pwd = entrada(ctl, self.cfg.get("senha", ""), 120, "•")
+        e_pwd.pack(side="left", padx=(8, 0))
 
-        def capturar(nome):
-            b = botoes_tecla[nome]
-            b.configure(text="Aperte…", fg_color="#0070D1")
-
-            def pegou(e):
-                j.unbind("<KeyPress>")
-                if e.keysym != "Escape":
-                    t = tecla_tk_para_nome(e.keysym)
-                    if t and t not in [v for k, v in novos.items() if k != nome]:
-                        novos[nome] = t
-                b.configure(text=nome_bonito(novos[nome]), fg_color="#16233F")
-                return "break"
-            j.bind("<KeyPress>", pegou)
-            b.focus_set()
-
-        for nome, rotulo in ATALHOS_NOMES.items():
-            ln = ctk.CTkFrame(corpo, fg_color="transparent")
-            ln.pack(fill="x", padx=X, pady=2)
-            ctk.CTkLabel(ln, text=rotulo, font=fonte, text_color=BRANCO).pack(side="left")
-            b = ctk.CTkButton(ln, text=nome_bonito(novos[nome]), width=96, height=32, corner_radius=10,
-                              fg_color="#16233F", hover_color="#20345C", font=ctk.CTkFont(family=F_SEMI, size=13),
-                              command=lambda n=nome: capturar(n))
-            b.pack(side="right")
-            botoes_tecla[nome] = b
-        ln_glob = ctk.CTkFrame(corpo, fg_color="transparent")
-        ln_glob.pack(fill="x", padx=X, pady=(10, 2))
-        ctk.CTkLabel(ln_glob, text="Com outra janela em foco", font=fonte, text_color=BRANCO).pack(side="left")
-        op_glob = ctk.CTkOptionMenu(ln_glob, values=list(ATALHOS_GLOBAIS), width=150, height=32, corner_radius=10,
-                                    fg_color="#111C33", button_color="#1A2744", button_hover_color="#24365C",
-                                    font=fonte)
-        op_glob.set(self.atalho_global())
-        op_glob.pack(side="right")
-        explica("Essas teclas + o atalho funcionam mesmo com o Discord ou o navegador em foco "
-                "(ampliação, fluidez, gravação e comparador).")
-
-        def restaurar():
-            novos.update(ATALHOS_PADRAO)
-            for k, b_ in botoes_tecla.items():
-                b_.configure(text=nome_bonito(novos[k]))
-            op_glob.set(ATALHO_GLOBAL_PADRAO)
-        ctk.CTkButton(corpo, text="Restaurar os atalhos padrão", height=32, corner_radius=16, fg_color="transparent",
-                      border_width=1, border_color="#3A4660", hover_color="#1A2744", font=fonte,
-                      command=restaurar).pack(anchor="w", padx=X, pady=(0, 4))
-
-        # ---- atualizações e sobre
-        secao("Atualizações")
-        explica(traduzir(f"Versão {APP_VERSAO}") + " • " + traduzir(self.tipo_instalacao()))
-        sw_atu = ctk.CTkSwitch(corpo, text="Procurar atualizações ao abrir o PSTudo", font=fonte,
-                               progress_color="#0070D1")
-        if self.cfg.get("atualizar_auto", True):
-            sw_atu.select()
-        sw_atu.pack(anchor="w", padx=X, pady=(2, 10))
-        ln_atu = ctk.CTkFrame(corpo, fg_color="transparent")
-        ln_atu.pack(fill="x", padx=X, pady=(0, 10))
-        ctk.CTkButton(ln_atu, text="Procurar atualização agora", height=36, corner_radius=18, fg_color="#16233F",
-                      hover_color="#20345C", font=fonte,
-                      command=lambda: self.procurar_atualizacao(manual=True)).pack(side="left")
-        ctk.CTkButton(ln_atu, text="Sobre o PSTudo", height=36, corner_radius=18, fg_color="#16233F",
-                      hover_color="#20345C", font=fonte, command=self.abrir_sobre).pack(side="right")
-
-        def salvar():
-            self.cfg.update(ip=e_ip.get().strip(), usuario=e_usr.get().strip() or "anonymous",
-                            senha=e_pwd.get(), destino=op.get(), pular=bool(sw.get()), som_fim=bool(sw_som.get()),
-                            atualizar_auto=bool(sw_atu.get()), atalho_global=op_glob.get())
-            novo_idioma = next((k for k, v in IDIOMAS.items() if v == op_idioma.get()), "pt")
-            mudou_idioma = novo_idioma != IDIOMA["atual"]
-            self.cfg["idioma"] = novo_idioma
-            for k, v in novos.items():
-                self.cfg[f"atalho_{k}"] = v
-            if getattr(self, "tl_gpu", None):
-                self.tl_gpu.trocar_atalhos(self.atalhos_tela())
-            self.salvar_cfg()
-            j.destroy()
-            if mudou_idioma:                 # refaz a interface já no idioma novo
-                carregar_idioma(novo_idioma)
-                self._reconstruir(self.p.s)
-            self.buscar_ps3()
+        def salvar_ps3(_e=None):
+            try:
+                novo = dict(ip=e_ip.get().strip(), usuario=e_usr.get().strip() or "anonymous", senha=e_pwd.get())
+            except tk.TclError:
+                return
+            if any(self.cfg.get(k, "") != v for k, v in novo.items()):
+                guardar(**novo)
+                self.buscar_ps3()
+        for e in (e_ip, e_usr, e_pwd):
+            e.bind("<FocusOut>", salvar_ps3, add="+")
+            e.bind("<Return>", salvar_ps3, add="+")
 
         def procurar():
-            self.cfg["ip"] = ""
-            j.destroy()
+            e_ip.delete(0, "end")
+            guardar(ip="")
             self.buscar_ps3()
+        ctl = linha(ps3, "Procurar o PS3 de novo", "Esquece o IP salvo e procura o console na rede.")
+        self._cn_btn(ctl, "Procurar agora", procurar, largura=140).pack()
 
-        ctk.CTkButton(botoes, text="Procurar de novo", height=40, corner_radius=20, fg_color="transparent",
-                      border_width=1, border_color="#3A4660", hover_color="#1A2744", font=fonte,
-                      command=procurar).pack(side="left")
-        ctk.CTkButton(botoes, text="Salvar", height=40, width=130, corner_radius=20, fg_color="#0070D1",
-                      hover_color="#1888F0", font=ctk.CTkFont(family=F_SEMI, size=14),
-                      command=salvar).pack(side="right")
+        # ---- envio
+        env = cartao("Envio de jogos")
+        ctl = linha(env, "Onde salvar no PS3", "Pasta do HD do PS3 (ou do pendrive) que recebe os jogos.")
+        op_dest = menu(ctl, DESTINOS, self.cfg.get("destino", "Automático"), lambda v: guardar(destino=v))
+        op_dest.pack()
+        ctl = linha(env, "Não reenviar o que já está no PS3", "Pula os arquivos que já estão iguais no console.")
+        sw_pular = chave(ctl, self.cfg.get("pular", True), lambda: guardar(pular=bool(sw_pular.get())))
+        sw_pular.pack()
+        ctl = linha(env, "Tocar um som quando o envio terminar")
+
+        def mudar_som():
+            guardar(som_fim=bool(sw_som.get()))
+            if sw_som.get():
+                tocar_som()
+        sw_som = chave(ctl, self.cfg.get("som_fim", True), mudar_som)
+        sw_som.pack()
+
+        # ---- idioma
+        ger = cartao("Geral")
+        ctl = linha(ger, "Idioma", "O PSTudo muda de idioma na hora.")
+
+        def mudar_idioma(nome):
+            novo = next((k for k, v in IDIOMAS.items() if v == nome), "pt")
+            if novo == IDIOMA["atual"]:
+                return
+            guardar(idioma=novo)
+            carregar_idioma(novo)
+            self.root.after(20, lambda: self._reconstruir(self.p.s))
+        menu(ctl, list(IDIOMAS.values()), IDIOMAS.get(self.cfg.get("idioma", "pt"), "Português"), mudar_idioma).pack()
+
+        # ---- atalhos
+        at = cartao("Atalhos de teclado")
+        botoes_tecla = {}
+
+        def aplicar_atalhos():
+            if getattr(self, "tl_gpu", None):
+                self.tl_gpu.trocar_atalhos(self.atalhos_tela())
+
+        def capturar(nome):
+            if getattr(self, "_capturando", None):
+                self._capturando(None)               # outro botão estava esperando: cancela aquele
+            b = botoes_tecla[nome]
+            b.configure(text="Aperte…", fg_color="#0070D1", hover_color="#1888F0")
+
+            def pegou(keysym):
+                self._capturando = None
+                if keysym and keysym != "Escape":
+                    t = tecla_tk_para_nome(keysym)
+                    if t and t in [self.atalho(k) for k in ATALHOS_PADRAO if k != nome]:
+                        self._aviso_app("Essa tecla já é usada por outro atalho", "#FBBF24")
+                    elif t:
+                        guardar(**{f"atalho_{nome}": t})
+                        aplicar_atalhos()
+                if b.winfo_exists():
+                    b.configure(text=nome_bonito(self.atalho(nome)), fg_color=BTN, hover_color=BTN_HOVER)
+            self._capturando = pegou
+            self.root.focus_set()                     # tira o foco dos campos de texto
+        for nome, rotulo in ATALHOS_NOMES.items():
+            ctl = linha(at, rotulo)
+            b = self._cn_btn(ctl, nome_bonito(self.atalho(nome)), lambda n=nome: capturar(n), largura=110)
+            b.pack()
+            botoes_tecla[nome] = b
+        ctl = linha(at, "Com outra janela em foco", "Essas teclas + o atalho funcionam mesmo com o Discord ou o "
+                                                    "navegador em foco (ampliação, fluidez, gravação e comparador).")
+
+        def mudar_global(v):
+            guardar(atalho_global=v)
+            aplicar_atalhos()
+        op_glob = menu(ctl, list(ATALHOS_GLOBAIS), self.atalho_global(), mudar_global, 150)
+        op_glob.pack()
+
+        def restaurar():
+            if getattr(self, "_capturando", None):
+                self._capturando(None)
+            guardar(atalho_global=ATALHO_GLOBAL_PADRAO, **{f"atalho_{k}": v for k, v in ATALHOS_PADRAO.items()})
+            for k, b_ in botoes_tecla.items():
+                b_.configure(text=nome_bonito(self.atalho(k)))
+            op_glob.set(ATALHO_GLOBAL_PADRAO)
+            aplicar_atalhos()
+        ctl = linha(at, "Restaurar os atalhos padrão", "Clique num botão acima e aperte a tecla nova. Esc cancela.")
+        self._cn_btn(ctl, "Restaurar", restaurar, largura=110).pack()
+
+        # ---- atualizações
+        atu = cartao("Atualizações")
+        ctl = linha(atu, traduzir(f"Versão {APP_VERSAO}"), traduzir(self.tipo_instalacao()))
+        self._cn_btn(ctl, "Procurar atualização agora", lambda: self.procurar_atualizacao(manual=True),
+                     "azul").pack()
+        ctl = linha(atu, "Procurar atualizações ao abrir o PSTudo", "Uma vez por dia, só avisa: você decide se "
+                                                                    "atualiza.")
+        sw_atu = chave(ctl, self.cfg.get("atualizar_auto", True), lambda: guardar(atualizar_auto=bool(sw_atu.get())))
+        sw_atu.pack()
+
+        # ---- sobre
+        sob = cartao("Sobre o PSTudo", ultimo=True)
+        cab = caixa(sob)
+        cab.pack(fill="x", pady=(px(10), px(2)))
+        try:
+            img = Image.open(recurso("icon.png")).convert("RGBA").resize((px(48), px(48)), Image.LANCZOS)
+            self._cfg_icone = ImageTk.PhotoImage(img)
+            tk.Label(cab, image=self._cfg_icone, bg=CARD, bd=0).pack(side="left", padx=(0, px(14)))
+        except Exception:
+            pass
+        nomes = caixa(cab)
+        nomes.pack(side="left", fill="x", expand=True)
+        rot(nomes, APP_NOME, 22, BRANCO, F_LIGHT).pack(anchor="w")
+        rot(nomes, "Feito por MrKitanoX usando o Claude, da Anthropic.").pack(anchor="w")
+
+        def paragrafo(txt, cor=CINZA, tam=12, fam=F_REG, topo_=6):
+            rot(sob, txt, tam, cor, fam, wrap=740).pack(anchor="w", pady=(px(topo_), 0))
+        paragrafo("Gerencie seu PS3 com HEN direto do PC: envie jogos pela rede, mexa nos arquivos do console, "
+                  "ative plugins, configure controles, baixe updates, cuide dos troféus, converta jogos para ISO e "
+                  "espelhe a tela da placa de captura com ampliação, HDR e fluidez com IA.", topo_=8)
+        paragrafo("O que foi usado", BRANCO, 13, F_SEMI, 14)
+        lista = caixa(sob)
+        lista.pack(fill="x", pady=(px(4), 0))
+        lista.grid_columnconfigure((0, 1), weight=1, uniform="sob")
+        for i, (nome, para) in enumerate(SOBRE_FEITO_COM):
+            it = caixa(lista)
+            it.grid(row=i // 2, column=i % 2, sticky="nw", padx=(0, px(12)), pady=px(3))
+            rot(it, nome, 13, BRANCO, F_SEMI, wrap=360).pack(anchor="w")
+            rot(it, para, wrap=360).pack(anchor="w")
+        paragrafo("Licença", BRANCO, 13, F_SEMI, 14)
+        paragrafo("Software livre sob a GNU GPL v3.0: você pode usar, estudar, modificar e redistribuir, desde que "
+                  "as versões modificadas também sejam abertas. As licenças dos outros componentes estão em "
+                  "THIRD_PARTY_NOTICES.md.")
+        paragrafo("O PSTudo não tem nenhuma ligação com a Sony Interactive Entertainment. \"PlayStation\" e \"PS3\" "
+                  "são marcas da Sony.")
+
+        def licencas():
+            for cam in (recurso(os.path.join("LICENSES", "THIRD_PARTY_NOTICES.md")), recurso("THIRD_PARTY_NOTICES.md")):
+                if os.path.exists(cam):
+                    try:
+                        os.startfile(cam)
+                        return
+                    except OSError:
+                        break
+            webbrowser.open(URL_GITHUB + "/blob/main/THIRD_PARTY_NOTICES.md")
+        bts = caixa(sob)
+        bts.pack(fill="x", pady=(px(12), px(12)))
+        self._cn_btn(bts, "Página no GitHub", lambda: webbrowser.open(URL_GITHUB), largura=150).pack(side="left")
+        self._cn_btn(bts, "Licenças", licencas, largura=110).pack(side="left", padx=(8, 0))
+
+        corpo.pack(fill="both", expand=True, pady=(4, 0))
+        corpo._parent_canvas.configure(yscrollcommand=corpo._scrollbar.set)
+
+        def refrescar():
+            """Mostra os valores atuais (o PS3 pode ter sido achado sozinho enquanto a página estava guardada)."""
+            for e, v in ((e_ip, self.cfg.get("ip", "")), (e_usr, self.cfg.get("usuario", "anonymous")),
+                         (e_pwd, self.cfg.get("senha", ""))):
+                if e.get() != str(v):
+                    e.delete(0, "end")
+                    e.insert(0, str(v))
+            for s, k in ((sw_pular, "pular"), (sw_som, "som_fim"), (sw_atu, "atualizar_auto")):
+                s.select() if self.cfg.get(k, True) else s.deselect()
+            op_dest.set(self.cfg.get("destino", "Automático"))
+            op_glob.set(self.atalho_global())
+            for k, b_ in botoes_tecla.items():
+                b_.configure(text=nome_bonito(self.atalho(k)), fg_color=BTN, hover_color=BTN_HOVER)
+            lbl_salvo.configure(text="")
+        return {"painel": painel, "corpo": corpo, "refrescar": refrescar, "salvar_ps3": salvar_ps3,
+                "escala": p.s, "idioma": IDIOMA["atual"]}
 
     def _som_fim(self):
         if self.cfg.get("som_fim", True):
@@ -10166,6 +10283,11 @@ class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, 
         return nome_bonito(self.atalho(nome))
 
     def _tecla_app(self, e):
+        pegar = getattr(self, "_capturando", None)
+        if pegar:                            # configurações esperando a tecla nova de um atalho
+            if not e.keysym.lower().startswith(("shift", "control", "alt", "super", "win", "caps")):
+                pegar(e.keysym)
+            return "break"
         foco = self.root.focus_get()
         if foco is not None and foco.winfo_class() in ("Entry", "Text"):
             return  # digitando em um campo
@@ -10199,10 +10321,19 @@ class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, 
             estado = self.root.state()
         except tk.TclError:
             estado = ""
-        mudou_estado = estado != getattr(self, "_estado_janela", estado)
+        anterior = getattr(self, "_estado_janela", estado)
+        mudou_estado = estado != anterior
         self._estado_janela = estado
-        # maximizar/restaurar: refaz já; arrastando a borda: espera parar de mexer
-        self._espera_tam = self.root.after(1 if mudou_estado else 90, self._ajustar_escala)
+        agora = time.monotonic()
+        if mudou_estado:
+            self._estado_mudou_em = agora
+            if anterior == "zoomed" and estado == "normal" and getattr(self, "_tam_normal", None):
+                # o Tk guarda o tamanho maximizado como se fosse o normal: volta ao tamanho de antes de maximizar
+                tk.Wm.wm_geometry(self.root, "%dx%d" % self._tam_normal)
+        elif estado == "normal" and agora - getattr(self, "_estado_mudou_em", 0) > 0.8:
+            self._tam_normal = (e.width, e.height)
+        # maximizar/restaurar: refaz logo; arrastando a borda: espera parar de mexer
+        self._espera_tam = self.root.after(40 if mudou_estado else 120, self._ajustar_escala)
 
     def _ajustar_escala(self):
         self._espera_tam = None
@@ -10239,29 +10370,17 @@ class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, 
                 self._preparando = False
         threading.Thread(target=trabalho, daemon=True).start()
 
-    def _sem_redesenho(self, congelar):
-        """No Windows, segura a pintura da janela enquanto a interface é refeita: nada pisca pela metade."""
-        if not WIN:
-            return
-        try:
-            import ctypes
-            hwnd = int(self.root.wm_frame(), 16)
-            ctypes.windll.user32.SendMessageW(hwnd, 0x000B, 0 if congelar else 1, 0)     # WM_SETREDRAW
-            if not congelar:
-                ctypes.windll.user32.RedrawWindow(hwnd, None, None, 0x0001 | 0x0004 | 0x0080 | 0x0100 | 0x0400)
-        except Exception:
-            pass
-
     def _reconstruir(self, escala):
-        self._sem_redesenho(True)
+        # sem segurar a pintura da janela (WM_SETREDRAW): o Tk às vezes não pintava de novo e ficava
+        # na tela a interface do tamanho anterior, cortada ou fora do lugar
         try:
             self._reconstruir_ja(escala)
         finally:
             self.root.update_idletasks()
-            self._sem_redesenho(False)
 
     def _reconstruir_ja(self, escala):
         self.limpar()
+        self._cfg_descartar()                    # a página guardada das configurações era do tamanho antigo
         pintores = self.__dict__.setdefault("_pintores", {})
         perto = [k for k in pintores if abs(k - escala) < 0.015]     # tamanho quase igual: aproveita as imagens
         if perto:
@@ -10277,6 +10396,7 @@ class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, 
         self._montar_base()
         self._mostrar_aba(self.aba)
         self.root.after(1500, self._preparar_tamanhos)
+        self.root.after(2500, self._cfg_preparar)
         if self.enviando and getattr(self, "ultimo_prog", None):
             self._atualizar_aba_envio(min(1.0, self.ultimo_prog[0] / self.ultimo_prog[1]))
 

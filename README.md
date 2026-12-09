@@ -70,7 +70,7 @@ Se o PS3 não for encontrado, clique no ⚙ e digite o IP do console.
 
 A janela pode ser maximizada: a interface aumenta junto.
 
-O PSTudo procura uma versão nova no GitHub uma vez por dia ao abrir (dá para desligar no ⚙). Quando sai uma, ele pergunta, baixa, confere o arquivo, fecha e abre de novo já atualizado, tanto no instalador quanto no portátil. No ⚙ também ficam o botão **Procurar atualização agora** e a página **Sobre o PSTudo**.
+O PSTudo procura uma versão nova no GitHub uma vez por dia ao abrir (dá para desligar no ⚙). Quando sai uma, ele pergunta, baixa, confere o arquivo, fecha e abre de novo já atualizado, tanto no instalador quanto no portátil. O ⚙ abre as **Configurações** dentro da própria janela, numa página que desce com tudo: conexão com o PS3, envio, idioma, atalhos, atualizações (com o botão **Procurar atualização agora**) e **Sobre o PSTudo**. Cada mudança é salva na hora.
 
 ### Atalhos (todos dá para trocar no ⚙)
 
