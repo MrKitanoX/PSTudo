@@ -70,6 +70,10 @@ Se o PS3 não for encontrado, clique no ⚙ e digite o IP do console.
 
 A janela pode ser maximizada: a interface aumenta junto.
 
+As janelas que o PSTudo abre (Converter para ISO, editor de arquivos, controles) ficam sempre do tamanho normal, abrem no canto direito e não travam o resto: dá para trocar de aba e acompanhar a aba **Tela** enquanto o jogo converte. Elas podem ser minimizadas.
+
+Na aba **Tela**, as opções de **Imagem** (ampliação, nitidez, HDR, fluidez, cor, formato da placa) ficam num painel no canto esquerdo. A seta **‹** esconde o painel e a prévia cresce; a seta **›** traz ele de volta. Pare o mouse no **ⓘ** para ver a explicação de cada opção.
+
 O PSTudo procura uma versão nova no GitHub uma vez por dia ao abrir (dá para desligar no ⚙). Quando sai uma, ele pergunta, baixa, confere o arquivo, fecha e abre de novo já atualizado, tanto no instalador quanto no portátil. O ⚙ abre as **Configurações** dentro da própria janela, numa página que desce com tudo: conexão com o PS3, envio, idioma, atalhos, atualizações (com o botão **Procurar atualização agora**) e **Sobre o PSTudo**. Cada mudança é salva na hora.
 
 ### Atalhos (todos dá para trocar no ⚙)
@@ -109,7 +113,7 @@ Para publicar uma versão nova, mude `APP_VERSAO` no `pstudo.py` e anexe os dois
 A placa de captura só funciona com um programa por vez. Feche o OBS ou qualquer outro programa que esteja usando a placa.
 
 **A transmissão no Discord trava quando a tela cheia está em foco.**
-Deixe ligada a opção **Compatível com Discord e OBS** (aba Tela → Imagem). Ela já vem ligada. Para trocar o FSR ou a interpolação sem tirar o foco do Discord, use `Ctrl` + `Shift` + a tecla do atalho.
+Deixe ligada a opção **Compatível com Discord e OBS** (aba Tela, painel Imagem). Ela já vem ligada. Para trocar o FSR ou a interpolação sem tirar o foco do Discord, use `Ctrl` + `Shift` + a tecla do atalho.
 
 **Onde ficam as gravações? Por que baixou algo ao gravar a primeira vez?**
 Em `Vídeos\PSTudo`. Para gravar, o PSTudo usa o **ffmpeg**, que é baixado uma única vez (cerca de 31 MB, do pacote `imageio-ffmpeg` no PyPI, com o SHA-256 conferido) e fica em `PSTudo\ffmpeg` na sua pasta de usuário. A gravação é do vídeo da placa como ele chega (sem FSR nem fluidez), em 60 quadros por segundo.

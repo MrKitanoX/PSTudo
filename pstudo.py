@@ -37,7 +37,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageTk
 APP_NOME = "PSTudo"
 # Media Foundation: as "transformações na placa de vídeo" do OpenCV impedem muitas placas de captura de abrir
 os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
-APP_VERSAO = "1.6.0"
+APP_VERSAO = "1.7.0"
 
 
 def _pasta_dados():
@@ -302,6 +302,42 @@ def _instalar_traducao():
 
 
 _instalar_traducao()
+
+# janelas que não crescem junto com a principal: o CTk usa uma escala só para tudo, então ao maximizar o
+# PSTudo as janelas (converter, editor…) abriam enormes. Aqui cada uma dessas fica com a escala do Windows.
+_ESCALA_FIXA = {}
+
+
+def _instalar_escala_fixa():
+    ST = ctk.ScalingTracker
+
+    def fator(cls, janela):
+        return _ESCALA_FIXA.get(janela, cls.widget_scaling)
+
+    def get_widget_scaling(cls, widget):
+        raiz = cls.get_window_root_of_widget(widget)
+        return cls.window_dpi_scaling_dict[raiz] * fator(cls, raiz)
+
+    def chamar(cls, janela):
+        for cb in cls.window_widgets_dict.get(janela, []):
+            if not cls.deactivate_automatic_dpi_awareness:
+                cb(cls.window_dpi_scaling_dict[janela] * fator(cls, janela),
+                   cls.window_dpi_scaling_dict[janela] * cls.window_scaling)
+            else:
+                cb(fator(cls, janela), cls.window_scaling)
+
+    def update_scaling_callbacks_all(cls):
+        for janela in list(cls.window_widgets_dict):
+            if janela not in _ESCALA_FIXA:        # as fixas não mudam quando a principal muda de tamanho
+                chamar(cls, janela)
+
+    ST.get_widget_scaling = classmethod(get_widget_scaling)
+    ST.update_scaling_callbacks_all = classmethod(update_scaling_callbacks_all)
+    ST.update_scaling_callbacks_for_window = classmethod(chamar)
+
+
+_instalar_escala_fixa()
+
 
 class Cancelado(Exception):
     pass
@@ -1216,19 +1252,37 @@ class Extras:
                     self.fila.put(("cb", sempre))
         threading.Thread(target=rodar, daemon=True).start()
 
-    def _janela(self, titulo, largura, altura):
+    def _janela(self, titulo, largura, altura, modal=False):
+        """Janela do app sempre no tamanho normal (não cresce com o PSTudo maximizado).
+        Só as perguntas rápidas (modal) travam o resto; as outras deixam usar o PSTudo à vontade
+        (ver a aba Tela, trocar de aba) e podem ser minimizadas."""
         j = ctk.CTkToplevel(self.root)
+        _ESCALA_FIXA[j] = 1.0
+        j.bind("<Destroy>", lambda e: _ESCALA_FIXA.pop(j, None) if e.widget is j else None, add="+")
         j.title(titulo)
-        f_ = self.p.s / self.escala_base         # janela maximizada: as letras crescem, a janela também
-        j.geometry(f"{int(largura * f_)}x{int(altura * f_)}")
         j.resizable(False, False)
         j.configure(fg_color="#0B1324")
-        j.transient(self.root)
-        j.after(150, lambda: j.winfo_exists() and j.grab_set())
+        # posição: perguntas no meio do PSTudo; as outras encostadas na direita, deixando o resto à vista
+        dpi = ctk.ScalingTracker.window_dpi_scaling_dict.get(j, self.escala_base) or 1.0
+        jw, jh = int(largura * dpi), int(altura * dpi)
+        r = self.root
+        rx, ry, rw, rh = r.winfo_rootx(), r.winfo_rooty(), r.winfo_width(), r.winfo_height()
+        sw, sh = r.winfo_screenwidth(), r.winfo_screenheight()
+        if modal:
+            x, y = rx + (rw - jw) // 2, ry + (rh - jh) // 3
+        else:
+            x, y = rx + rw - jw - int(24 * dpi), ry + int(90 * dpi)
+        x, y = max(0, min(x, sw - jw)), max(0, min(y, sh - jh - int(48 * dpi)))
+        j.geometry(f"{largura}x{altura}+{x}+{y}")
+        if modal:
+            j.transient(self.root)
+            j.after(150, lambda: j.winfo_exists() and j.grab_set())
+        else:
+            j.after(200, lambda: j.winfo_exists() and j.lift())
         return j
 
     def dialogo(self, titulo, texto, botao="OK", acao=None, perigo=False, cancelar=True, campo=None):
-        j = self._janela(titulo, 440, 200 if campo is None else 250)
+        j = self._janela(titulo, 440, 200 if campo is None else 250, modal=True)
         fonte = ctk.CTkFont(family=F_REG, size=13)
         ctk.CTkLabel(j, text=titulo, font=ctk.CTkFont(family=F_LIGHT, size=22), text_color=BRANCO).pack(
             anchor="w", padx=26, pady=(22, 4))
@@ -2774,6 +2828,11 @@ def registrar_devices(ftp, novos):
 
 class Controles:
     def abrir_registro_controles(self):
+        ja = getattr(self, "_rc_janela", None)
+        if ja is not None and ja.winfo_exists():      # já aberta: só traz para a frente
+            ja.deiconify()
+            ja.lift()
+            return
         if self.op_ativa or self.estado_ps3 != "ok":
             return
         j = self._janela("Registrar controles", 900, 540)
@@ -5598,17 +5657,16 @@ class Tela:
     def tela_espelho(self):
         self.limpar()
         p, c = self.p, self.c
-        pw, ph = self.PREV_W + 16, self.PREV_H + 16
-        c.create_image(p.px(W / 2), p.px(self.PREV_Y), tags="view",
-                       image=p.ret(pw, ph, 18, (3, 6, 12, 255), outline=(255, 255, 255, 34), largura=1))
-        self.tl_item = c.create_image(p.px(W / 2), p.px(self.PREV_Y), tags=("view", "tl_video"))
-        self.tl_aviso = c.create_text(p.px(W / 2), p.px(self.PREV_Y - 12), fill=BRANCO, tags="view",
-                                      font=(F_LIGHT, -p.px(22)), text="Espelhar a placa de captura")
-        self.tl_aviso2 = c.create_text(p.px(W / 2), p.px(self.PREV_Y + 22), fill=CINZA, tags="view",
-                                       font=(F_REG, -p.px(13)), width=p.px(560), justify="center",
+        # posições de verdade em _tl_posicionar (a prévia encolhe quando o painel de imagem está aberto)
+        self.tl_moldura = c.create_image(0, 0, tags="view")
+        self.tl_item = c.create_image(0, 0, tags=("view", "tl_video"))
+        self.tl_aviso = c.create_text(0, 0, fill=BRANCO, tags="view", font=(F_LIGHT, -p.px(22)),
+                                      text="Espelhar a placa de captura")
+        self.tl_aviso2 = c.create_text(0, 0, fill=CINZA, tags="view", font=(F_REG, -p.px(13)), justify="center",
                                        text="Ligue o PS3 na placa, a placa no PC, escolha abaixo e clique em Iniciar.")
-        self.tl_info = c.create_text(p.px(W / 2 + self.PREV_W / 2 - 10), p.px(self.PREV_Y - self.PREV_H / 2 + 14),
-                                     anchor="ne", fill="#9AA4B8", font=(F_REG, -p.px(11)), text="", tags="view")
+        self.tl_info = c.create_text(0, 0, anchor="ne", fill="#9AA4B8", font=(F_REG, -p.px(11)), text="",
+                                     tags="view")
+        self._tl_painel = None
         c.tag_bind("tl_video", "<Double-Button-1>", lambda e: self.tl_tela_cheia())
 
         barra = ctk.CTkFrame(self.root, fg_color="#050B18", corner_radius=0, height=38, width=730)
@@ -5642,13 +5700,7 @@ class Tela:
                                          font=ctk.CTkFont(family=F_SYM, size=15), command=self.tl_gravar)
         self.tl_btn_grav.pack(side="left", padx=(0, 6))
         self._tl_botao_gravar()
-        self.tl_fsr = tk.BooleanVar(value=bool(self.cfg.get("tela_fsr", False)))
-        self.tl_interp = self.cfg.get("tela_interp", "Desligada")
-        if self.tl_interp not in INTERP_OPCOES:      # versões antigas guardavam "120 Hz" etc.
-            self.tl_interp = "Nativo" if str(self.tl_interp).endswith("Hz") else "Desligada"
-        ctk.CTkButton(barra, text="Imagem", width=70, height=34, corner_radius=17, fg_color=BTN,
-                      hover_color=BTN_HOVER, font=ctk.CTkFont(family=F_SEMI, size=12),
-                      command=self.tl_opcoes_imagem).pack(side="left", padx=(0, 6))
+        self._tl_vars()
         self.tl_vol = getattr(self, "tl_vol", [float(self.cfg.get("tela_volume", 1.0))])
         sl = ctk.CTkSlider(barra, from_=0, to=1.5, width=50, height=16, button_color="#E5ECF8",
                            progress_color="#0070D1", fg_color="#22304D",
@@ -5667,6 +5719,7 @@ class Tela:
             self.tl_cap = None
             self.tl_audio = None
             self.tl_cheia = None
+        self._tl_posicionar()
         self._tl_listar()
 
     def _tl_listar(self):
@@ -5939,7 +5992,8 @@ class Tela:
             cv_, item, larg, alt = self.tl_cheia["c"], self.tl_cheia["item"], self.tl_cheia["w"], self.tl_cheia["h"]
         else:
             cv_, item = self.c, self.tl_item
-            larg, alt = self.p.px(self.PREV_W), self.p.px(self.PREV_H)
+            pw_, ph_ = getattr(self, "_tl_prev", (self.PREV_W, self.PREV_H))
+            larg, alt = self.p.px(pw_), self.p.px(ph_)
         cap.previa_tam = (larg, alt)
         img = cap.previa
         if img is not None and cap.previa_n != getattr(self, "_tl_previa_n", -1):
@@ -6029,40 +6083,205 @@ class Tela:
         if getattr(self, "tl_gpu", None):
             self.tl_gpu.definir_opcoes(**self._tl_opcoes())
 
-    def tl_opcoes_imagem(self):
-        j = self._janela("Imagem", 500, 680)
-        f_tit = ctk.CTkFont(family=F_LIGHT, size=22)
+    # ---- painel de imagem (canto esquerdo da aba Tela, com seta para esconder)
+    TL_PAINEL_W = 268
+
+    def _tl_vars(self):
+        """Variáveis da Tela que o painel guardado usa (criadas uma vez só)."""
+        if not isinstance(getattr(self, "tl_fsr", None), tk.BooleanVar):
+            self.tl_fsr = tk.BooleanVar(value=bool(self.cfg.get("tela_fsr", False)))
+        self.tl_interp = self.cfg.get("tela_interp", "Desligada")
+        if self.tl_interp not in INTERP_OPCOES:      # versões antigas guardavam "120 Hz" etc.
+            self.tl_interp = "Nativo" if str(self.tl_interp).endswith("Hz") else "Desligada"
+
+    def _tl_painel_pronto(self, largura, altura):
+        """O painel fica montado guardado: abrir a aba Tela e mostrar/esconder ficam rápidos."""
+        chave = (self.p.s, IDIOMA["atual"], largura, altura)
+        pag = getattr(self, "_tl_painel_cache", None)
+        if pag and pag[1] == chave and pag[0].winfo_exists():
+            return pag[0]
+        self._tl_painel_descartar()
+        self._tl_vars()
+        fr = self._tl_montar_painel(largura, altura)
+        self._tl_painel_cache = (fr, chave)
+        return fr
+
+    def _tl_painel_descartar(self):
+        pag, self._tl_painel_cache = getattr(self, "_tl_painel_cache", None), None
+        if pag:
+            try:
+                pag[0].destroy()
+            except Exception:
+                pass
+
+    def _tl_painel_preparar(self):
+        if self.aba == "tela" or self.op_ativa or getattr(self, "_tl_painel_cache", None):
+            return
+        try:
+            self._tl_painel_pronto(self.TL_PAINEL_W - 16, self.PREV_H)
+        except Exception as e:
+            registrar(f"Tela: não deu para preparar o painel ({e})")
+
+    def _tl_painel_aberto(self):
+        return bool(self.cfg.get("tela_painel", True))
+
+    def _tl_geo(self):
+        """Centro x, largura e altura da prévia: ela encolhe para caber ao lado do painel aberto."""
+        if self._tl_painel_aberto():
+            x0 = 48 + self.TL_PAINEL_W + 12
+            pw = 912 - x0 - 16
+            return x0 + (912 - x0) / 2, pw, round(pw * 9 / 16)
+        return W / 2, self.PREV_W, self.PREV_H
+
+    def tl_alternar_painel(self):
+        self.cfg["tela_painel"] = not self._tl_painel_aberto()
+        self.salvar_cfg()
+        if self.aba == "tela" and getattr(self, "tl_item", None):
+            self._tl_posicionar()
+
+    def _tl_posicionar(self):
+        """Coloca a prévia e o painel (ou a aba fechada do painel) nos lugares certos."""
+        p, c = self.p, self.c
+        cx, pw, ph = self._tl_geo()
+        self._tl_prev = (pw, ph)
+        y = self.PREV_Y
+        self._tl_moldura_img = p.ret(pw + 16, ph + 16, 18, (3, 6, 12, 255), outline=(255, 255, 255, 34), largura=1)
+        c.itemconfig(self.tl_moldura, image=self._tl_moldura_img)
+        c.coords(self.tl_moldura, p.px(cx), p.px(y))
+        c.coords(self.tl_item, p.px(cx), p.px(y))
+        c.coords(self.tl_aviso, p.px(cx), p.px(y - 12))
+        c.coords(self.tl_aviso2, p.px(cx), p.px(y + 22))
+        c.itemconfig(self.tl_aviso2, width=p.px(min(560, pw - 48)))
+        c.coords(self.tl_info, p.px(cx + pw / 2 - 10), p.px(y - ph / 2 + 14))
+        c.delete("tl_painel")
+        self.tl_foto = None                    # a prévia muda de tamanho: refaz a imagem
+        topo, alto = y - (self.PREV_H + 16) / 2, self.PREV_H + 16
+        if self._tl_painel_aberto():
+            c.create_image(p.px(48 + self.TL_PAINEL_W / 2), p.px(y), tags=("view", "tl_painel"),
+                           image=p.ret(self.TL_PAINEL_W, alto, 18, PAINEL_RGB + (255,),
+                                       outline=(255, 255, 255, 30), largura=1))
+            self._tl_painel = self._tl_painel_pronto(self.TL_PAINEL_W - 16, alto - 16)
+            self._tl_painel_refrescar()
+            c.create_window(p.px(48 + 8), p.px(topo + 8), window=self._tl_painel, anchor="nw",
+                            tags=("view", "tl_painel"))
+        else:
+            tg = ("view", "tl_painel", "tl_aba_painel")
+            self._tl_aba_n = p.ret(28, 96, 14, (14, 24, 46, 235), outline=(255, 255, 255, 50), largura=1)
+            self._tl_aba_h = p.ret(28, 96, 14, (30, 44, 74, 245), outline=(255, 255, 255, 120), largura=1)
+            img = c.create_image(p.px(48 + 14), p.px(y), image=self._tl_aba_n, tags=tg)
+            c.create_text(p.px(48 + 14), p.px(y - 2), text="›", fill=BRANCO, font=(F_SEMI, -p.px(20)), tags=tg)
+            c.tag_bind("tl_aba_painel", "<Enter>", lambda e: (c.itemconfig(img, image=self._tl_aba_h),
+                                                              c.config(cursor="hand2")))
+            c.tag_bind("tl_aba_painel", "<Leave>", lambda e: (c.itemconfig(img, image=self._tl_aba_n),
+                                                              c.config(cursor="")))
+            c.tag_bind("tl_aba_painel", "<Button-1>", lambda e: (c.config(cursor=""), self.tl_alternar_painel()))
+
+    def _dica(self, alvo, texto):
+        """Explicação que aparece ao parar o mouse em cima (o ⓘ do painel)."""
+        estado = {}
+
+        def esconder(_e=None):
+            j = estado.pop("j", None)
+            if j is not None:
+                try:
+                    j.destroy()
+                except tk.TclError:
+                    pass
+
+        def mostrar(e):
+            esconder()
+            texto_ = texto() if callable(texto) else texto
+            if not texto_:
+                return
+            s = self.escala_base or 1.0
+            j = tk.Toplevel(self.root, bg="#2A3A5E")
+            j.wm_overrideredirect(True)
+            j.attributes("-topmost", True)
+            tk.Label(j, text=traduzir(texto_), bg="#16233F", fg="#DCE3F0", font=(F_REG, -int(12 * s)),
+                     wraplength=int(320 * s), justify="left", padx=int(10 * s), pady=int(8 * s)).pack(padx=1, pady=1)
+            j.update_idletasks()
+            x = min(e.x_root + int(14 * s), j.winfo_screenwidth() - j.winfo_width() - 4)
+            y = min(e.y_root + int(12 * s), j.winfo_screenheight() - j.winfo_height() - 48)
+            j.geometry(f"+{x}+{y}")
+            estado["j"] = j
+        alvo.bind("<Enter>", mostrar, add="+")
+        alvo.bind("<Leave>", esconder, add="+")
+        alvo.bind("<Destroy>", esconder, add="+")
+
+    def _tl_painel_refrescar(self):
+        """Valores que podem ter mudado com o painel guardado (atalhos da tela cheia, teste do RTX)."""
+        self._tl_sinc_interp()
+        g_ = getattr(self, "tl_gpu", None)
+        if g_ is not None and hasattr(self, "tl_comparar"):
+            self.tl_comparar.set(g_.comparar)
+        for lb, f in getattr(self, "_tl_notas", []):
+            if lb.winfo_exists():
+                txt = traduzir(f() or "")
+                lb.configure(text=txt)
+
+    def _tl_sinc_interp(self):
+        m = getattr(self, "tl_m_interp", None)
+        if m is not None and m.winfo_exists():
+            m.set(self.tl_interp)
+
+    def _tl_montar_painel(self, largura, altura):
+        p = self.p
+        px = p.px
+        fr = tk.Frame(self.root, bg=PAINEL, width=px(largura), height=px(altura), bd=0, highlightthickness=0)
+        fr.pack_propagate(False)
         f_txt = ctk.CTkFont(family=F_REG, size=12)
-        f_rot = ctk.CTkFont(family=F_SEMI, size=13)
-        ctk.CTkLabel(j, text="Imagem na tela cheia", font=f_tit, text_color=BRANCO).pack(anchor="w", padx=24,
-                                                                                         pady=(20, 6))
-        corpo = ctk.CTkScrollableFrame(j, fg_color="transparent", scrollbar_button_color="#26324D")
-        corpo.pack(fill="both", expand=True, padx=(10, 6))
-        ctk.CTkButton(j, text="OK", height=38, width=110, corner_radius=19, fg_color="#0070D1",
-                      hover_color="#1888F0", font=ctk.CTkFont(family=F_SEMI, size=14),
-                      command=lambda: (self.salvar_cfg(), j.destroy())).pack(side="bottom", anchor="e", padx=24,
-                                                                           pady=(8, 16))
 
-        def titulo(txt, topo=18):
-            ctk.CTkLabel(corpo, text=txt, font=f_rot, text_color=BRANCO).pack(anchor="w", padx=14, pady=(topo, 4))
+        def rot(pai_, txt, tam=12, cor=CINZA, fam=F_REG, wrap=0):
+            return tk.Label(pai_, text=traduzir(txt), bg=PAINEL, fg=cor, font=(fam, -px(tam)), bd=0, padx=0, pady=0,
+                            wraplength=px(wrap) if wrap else 0, justify="left", anchor="w")
 
-        def explica(txt, recuo=14):
-            ctk.CTkLabel(corpo, text=txt, font=f_txt, text_color=CINZA, wraplength=420 - recuo,
-                         justify="left").pack(anchor="w", padx=(recuo, 14), pady=(4, 0))
+        topo = tk.Frame(fr, bg=PAINEL)
+        topo.pack(fill="x", padx=(px(12), px(8)), pady=(px(6), px(4)))
+        rot(topo, "Imagem", 20, BRANCO, F_LIGHT).pack(side="left")
+        b = self._cn_btn(topo, "‹", self.tl_alternar_painel, largura=34, altura=30)
+        b.configure(font=ctk.CTkFont(family=F_SEMI, size=20))
+        b.pack(side="right")
+        self._dica(b, "Esconder as opções")
 
-        def segmentado(valores, atual, ao_mudar):
-            m = ctk.CTkSegmentedButton(corpo, values=list(valores), font=f_txt, height=32,
-                                       selected_color="#0070D1", selected_hover_color="#1888F0",
-                                       unselected_color="#16233F", unselected_hover_color="#20345C",
-                                       command=ao_mudar)
+        corpo = ctk.CTkScrollableFrame(fr, fg_color=PAINEL, corner_radius=0, scrollbar_button_color="#26324D",
+                                       scrollbar_button_hover_color="#34456A")
+        corpo._parent_canvas.configure(yscrollcommand=lambda *a: None)    # monta rápido (ver Configurações)
+        X = px(8)
+
+        def separador():
+            tk.Frame(corpo, height=max(1, px(1)), bg="#1A2642").pack(fill="x", padx=X, pady=px(10))
+
+        def cabeca(txt, info=None):
+            ln = tk.Frame(corpo, bg=PAINEL)
+            ln.pack(fill="x", padx=X, pady=(px(2), px(6)))
+            lb = rot(ln, txt, 13, BRANCO, F_SEMI, wrap=148)
+            lb.pack(side="left")
+            if info:
+                i = rot(ln, "ⓘ", 13, CINZA, F_SYM)
+                i.pack(side="left", padx=(px(6), 0))
+                self._dica(i, info)
+                self._dica(lb, info)
+            return ln
+
+        def chave(txt, var, cmd, info):
+            ln = cabeca(txt, info)
+            ctk.CTkSwitch(ln, text="", variable=var, width=44, progress_color="#0070D1", button_color="#E5ECF8",
+                          fg_color="#2A3A5E", command=cmd).pack(side="right")
+
+        def menu(valores, atual, cmd):
+            m = ctk.CTkOptionMenu(corpo, values=list(valores), height=30, corner_radius=10, fg_color="#16233F",
+                                  button_color="#1A2744", button_hover_color="#24365C", font=f_txt,
+                                  dropdown_font=f_txt, command=cmd, dynamic_resizing=False)
             m.set(atual)
-            m.pack(fill="x", padx=14)
+            m.pack(fill="x", padx=(8, 8))
             return m
 
-        def chave(texto, var, ao_mudar):
-            ctk.CTkSwitch(corpo, text=texto, variable=var, font=f_rot, progress_color="#0070D1",
-                          button_color="#E5ECF8", fg_color="#2A3A5E", command=ao_mudar).pack(anchor="w", padx=14,
-                                                                                           pady=(18, 0))
+        self._tl_notas = []
+
+        def nota(func):
+            lb = rot(corpo, func() or "", 11, CINZA, wrap=200)
+            lb.pack(anchor="w", padx=X, pady=(px(6), 0))
+            self._tl_notas.append((lb, func))
 
         # ---- comparador
         if not hasattr(self, "tl_comparar"):
@@ -6070,38 +6289,43 @@ class Tela:
         g_ = getattr(self, "tl_gpu", None)
         if g_ is not None:
             self.tl_comparar.set(g_.comparar)
-        chave("Comparador: metade da tela sem filtros", self.tl_comparar, self._tl_aplicar_opcoes)
-        explica("Divide a tela cheia: à esquerda o quadro como sai da placa, sem FSR, sem correção de cor e sem "
-                f"fluidez; à direita com tudo ligado. Atalho na tela cheia: {self.nome_tecla('comparar')}.", 60)
+        chave("Comparador", self.tl_comparar, self._tl_aplicar_opcoes,
+              "Divide a tela cheia: à esquerda o quadro como sai da placa, sem FSR, sem correção de cor e sem "
+              f"fluidez; à direita com tudo ligado. Atalho na tela cheia: {self.nome_tecla('comparar')}.")
+        separador()
 
-        # ---- nitidez e ampliação
-        chave("Ampliação e nitidez", self.tl_fsr, self._tl_mudou_fsr)
-        explica("Amplia a imagem para o tamanho do seu monitor sem borrar e realça os detalhes sem criar "
-                "contornos (RCAS). FSR 1 (AMD) funciona em qualquer placa de vídeo; RTX Video usa a IA das "
-                f"GeForce RTX. Atalho na tela cheia: {self.nome_tecla('fsr')}.", 60)
+        # ---- ampliação e nitidez
+        chave("Ampliação e nitidez", self.tl_fsr, self._tl_mudou_fsr,
+              "Amplia a imagem para o tamanho do seu monitor sem borrar e realça os detalhes sem criar "
+              "contornos (RCAS). FSR 1 (AMD) funciona em qualquer placa de vídeo; RTX Video usa a IA das "
+              f"GeForce RTX. Atalho na tela cheia: {self.nome_tecla('fsr')}.")
 
         def mudou_amp(v):
             self.cfg["tela_ampliacao"] = v
             self._tl_aplicar_opcoes()
         amp_salva = self.cfg.get("tela_ampliacao", "FSR 1")
-        seg_amp = segmentado(AMPLIACOES, amp_salva if amp_salva in AMPLIACOES else "FSR 1", mudou_amp)
-        seg_amp.pack_configure(padx=(60, 14), pady=(10, 0))
-        explica(self._tl_texto_rtx(), 60)
-        linha = ctk.CTkFrame(corpo, fg_color="transparent")
-        linha.pack(fill="x", padx=(60, 14), pady=(8, 0))
-        ctk.CTkLabel(linha, text="Nitidez", font=f_txt, text_color=BRANCO).pack(side="left")
-        rot_nit = ctk.CTkLabel(linha, text="", font=f_txt, text_color=CINZA, width=40)
+        seg = ctk.CTkSegmentedButton(corpo, values=list(AMPLIACOES), font=f_txt, height=30,
+                                     selected_color="#0070D1", selected_hover_color="#1888F0",
+                                     unselected_color="#16233F", unselected_hover_color="#20345C", command=mudou_amp)
+        seg.set(amp_salva if amp_salva in AMPLIACOES else "FSR 1")
+        seg.pack(fill="x", padx=(8, 8))
+        nota(self._tl_texto_rtx)
+        ln = tk.Frame(corpo, bg=PAINEL)
+        ln.pack(fill="x", padx=X, pady=(px(10), px(2)))
+        rot(ln, "Nitidez", 12, BRANCO).pack(side="left")
+        rot_nit = rot(ln, "", 12, CINZA)
         rot_nit.pack(side="right")
 
         def mudou_nit(v):
             self.cfg["tela_nitidez"] = round(float(v), 2)
             rot_nit.configure(text=f"{round(float(v) * 100)}%" if float(v) > 0 else traduzir("Desligada"))
             self._tl_aplicar_opcoes()
-        sl = ctk.CTkSlider(linha, from_=0, to=1, number_of_steps=20, height=16, button_color="#E5ECF8",
+        sl = ctk.CTkSlider(corpo, from_=0, to=1, number_of_steps=20, height=16, button_color="#E5ECF8",
                            progress_color="#0070D1", fg_color="#22304D", command=mudou_nit)
         sl.set(float(self.cfg.get("tela_nitidez", 0.5)))
-        sl.pack(side="left", fill="x", expand=True, padx=10)
+        sl.pack(fill="x", padx=(2, 2))
         mudou_nit(sl.get())
+        separador()
 
         # ---- HDR
         self.tl_hdr = tk.BooleanVar(value=bool(self.cfg.get("tela_hdr", False)))
@@ -6109,52 +6333,51 @@ class Tela:
         def mudou_hdr():
             self.cfg["tela_hdr"] = bool(self.tl_hdr.get())
             self._tl_aplicar_opcoes()
-        chave("RTX Video HDR", self.tl_hdr, mudou_hdr)
-        explica("Transforma a imagem SDR do PS3 em HDR com a IA das GeForce RTX: brilhos mais fortes e cores mais "
-                "vivas num monitor HDR.", 60)
-        explica(self._tl_texto_hdr(), 60)
+        chave("RTX Video HDR", self.tl_hdr, mudou_hdr,
+              "Transforma a imagem SDR do PS3 em HDR com a IA das GeForce RTX: brilhos mais fortes e cores mais "
+              "vivas num monitor HDR.")
+        nota(self._tl_texto_hdr)
+        separador()
 
         # ---- fluidez
-        titulo("Fluidez com IA (interpolação de quadros)")
-        segmentado(INTERP_OPCOES, self.tl_interp, self._tl_mudou_interp)
-        explica("Uma rede neural (RIFE) roda na sua placa de vídeo e cria os quadros que faltam entre dois quadros "
-                "do jogo. x2 dobra (30 → 60), x4 quadruplica e Nativo acompanha o Hz do seu monitor: é o mais "
-                "suave. Acrescenta cerca de 1 quadro do jogo de atraso. "
-                f"Atalho na tela cheia: {self.nome_tecla('interp')}.")
-        titulo("Precisão da IA", 12)
+        cabeca("Fluidez com IA", "Uma rede neural (RIFE) roda na sua placa de vídeo e cria os quadros que faltam "
+                                 "entre dois quadros do jogo. x2 dobra (30 → 60), x4 quadruplica e Nativo acompanha "
+                                 "o Hz do seu monitor: é o mais suave. Acrescenta cerca de 1 quadro do jogo de "
+                                 f"atraso. Atalho na tela cheia: {self.nome_tecla('interp')}.")
+        self.tl_m_interp = menu(INTERP_OPCOES, self.tl_interp, self._tl_mudou_interp)
+        cabeca("Precisão da IA", "Automática escolhe sozinha conforme a folga da placa de vídeo. Alta acerta melhor "
+                                 "objetos pequenos e rápidos; Leve serve para placas de vídeo mais simples."
+               ).pack_configure(pady=(px(12), px(6)))
 
         def mudou_ia(v):
             self.cfg["tela_ia"] = v
             self._tl_aplicar_opcoes()
-        segmentado(NIVEIS_IA, self.cfg.get("tela_ia", "Automática"), mudou_ia)
-        explica("Automática escolhe sozinha conforme a folga da placa de vídeo. Alta acerta melhor objetos "
-                "pequenos e rápidos; Leve serve para placas de vídeo mais simples.")
+        menu(NIVEIS_IA, self.cfg.get("tela_ia", "Automática"), mudou_ia)
+        separador()
 
         # ---- cor e sinal
-        titulo("Faixa de cor")
+        cabeca("Faixa de cor", "Corrige preto acinzentado e cores lavadas quando o PS3 manda RGB Limitado (o padrão "
+                               "dele). Automática descobre sozinha em alguns segundos; Limitada corrige sempre; "
+                               "Desligada não mexe na cor.")
 
         def mudou_faixa(v):
             self.cfg["tela_faixa"] = v
             self._tl_aplicar_opcoes()
         faixa_salva = self.cfg.get("tela_faixa", "Automática")
-        segmentado(FAIXAS_COR, "Desligada" if faixa_salva == "Completa" else faixa_salva, mudou_faixa)
-        explica("Corrige preto acinzentado e cores lavadas quando o PS3 manda RGB Limitado (o padrão dele). "
-                "Automática descobre sozinha em alguns segundos; Limitada corrige sempre; Desligada não mexe na cor.")
-        titulo("Formato da placa de captura")
-
-        def mudou_formato(v):
-            self.cfg["tela_formato"] = v
-        segmentado(FORMATOS_CAPTURA, self.cfg.get("tela_formato", "Automático"), mudou_formato)
-        explica("Sem compressão não tem os quadradinhos do MJPEG e gasta menos processador, mas precisa de uma "
-                "placa USB 3.0. Automático testa e escolhe. Vale na próxima vez que clicar em Iniciar.")
-        titulo("Leitura da placa", 12)
-
-        def mudou_leitura(v):
-            self.cfg["tela_leitura"] = v
-        segmentado(LEITURAS_CAPTURA, self.cfg.get("tela_leitura", "Automática"), mudou_leitura)
-        explica("Media Foundation é a leitura mais nova do Windows: costuma ter menos atraso e decodifica o MJPEG na "
-                "placa de vídeo. Automática tenta ela primeiro e volta para o DirectShow se a placa não aceitar. "
-                "Vale na próxima vez que clicar em Iniciar.")
+        menu(FAIXAS_COR, "Desligada" if faixa_salva == "Completa" else faixa_salva, mudou_faixa)
+        cabeca("Formato da placa de captura",
+               "Sem compressão não tem os quadradinhos do MJPEG e gasta menos processador, mas precisa de uma "
+               "placa USB 3.0. Automático testa e escolhe. Vale na próxima vez que clicar em Iniciar."
+               ).pack_configure(pady=(px(12), px(6)))
+        menu(FORMATOS_CAPTURA, self.cfg.get("tela_formato", "Automático"),
+             lambda v: self.cfg.__setitem__("tela_formato", v))
+        cabeca("Leitura da placa",
+               "Media Foundation é a leitura mais nova do Windows: costuma ter menos atraso e decodifica o MJPEG na "
+               "placa de vídeo. Automática tenta ela primeiro e volta para o DirectShow se a placa não aceitar. "
+               "Vale na próxima vez que clicar em Iniciar.").pack_configure(pady=(px(12), px(6)))
+        menu(LEITURAS_CAPTURA, self.cfg.get("tela_leitura", "Automática"),
+             lambda v: self.cfg.__setitem__("tela_leitura", v))
+        separador()
 
         # ---- ritmo e transmissão
         self.tl_vsync = tk.BooleanVar(value=self.cfg.get("tela_vsync", True))
@@ -6162,17 +6385,23 @@ class Tela:
         def mudou_vsync():
             self.cfg["tela_vsync"] = bool(self.tl_vsync.get())
             self._tl_aplicar_opcoes()
-        chave("Sincronizar com o monitor (sem rasgos)", self.tl_vsync, mudou_vsync)
-        explica("Troca a imagem no ritmo do monitor: acaba com as linhas cortando a tela e deixa o movimento "
-                "regular. Desligado tem um pouco menos de atraso.", 60)
+        chave("Sincronizar com o monitor (sem rasgos)", self.tl_vsync, mudou_vsync,
+              "Troca a imagem no ritmo do monitor: acaba com as linhas cortando a tela e deixa o movimento "
+              "regular. Desligado tem um pouco menos de atraso.")
         self.tl_compat = tk.BooleanVar(value=self.cfg.get("tela_compativel", True))
         chave("Compatível com Discord e OBS", self.tl_compat,
-              lambda: self.cfg.update(tela_compativel=bool(self.tl_compat.get())))
-        explica("Evita que a transmissão trave com a tela cheia em foco. Desligue só se não for "
-                "transmitir. Vale na próxima vez que abrir a tela cheia.\n"
-                f"Com outra janela em foco, use Ctrl+Shift+{self.nome_tecla('fsr')} (FSR) e "
-                f"Ctrl+Shift+{self.nome_tecla('interp')} (fluidez).", 60)
-        ctk.CTkFrame(corpo, fg_color="transparent", height=10).pack()
+              lambda: self.cfg.update(tela_compativel=bool(self.tl_compat.get())),
+              "Evita que a transmissão trave com a tela cheia em foco. Desligue só se não for "
+              "transmitir. Vale na próxima vez que abrir a tela cheia.\n"
+              f"Com outra janela em foco, use Ctrl+Shift+{self.nome_tecla('fsr')} (FSR) e "
+              f"Ctrl+Shift+{self.nome_tecla('interp')} (fluidez).")
+        tk.Frame(corpo, bg=PAINEL, height=px(10)).pack()
+
+        corpo.pack(fill="both", expand=True)
+        corpo._parent_canvas.configure(yscrollcommand=corpo._scrollbar.set)
+        # as opções mudam o self.cfg na hora; salva no disco quando o painel some (trocar de aba, esconder…)
+        fr.bind("<Unmap>", lambda e: self.salvar_cfg() if e.widget is fr else None, add="+")
+        return fr
 
     # ---- tela cheia
     def _tl_usar_dx(self):
@@ -6219,7 +6448,7 @@ class Tela:
             def mudou_interp(hz):
                 nome = next((k for k, v in INTERP_OPCOES.items() if v == hz), "Desligada")
                 self.fila.put(("cb", lambda: (setattr(self, "tl_interp", nome), self.cfg.update(tela_interp=nome),
-                                              self._tl_conferir_motor())))
+                                              self._tl_conferir_motor(), self._tl_sinc_interp())))
             classe = TelaCheiaDX if usar_dx else TelaCheiaGPU
             self.tl_gpu = classe(self.tl_cap, bool(self.tl_fsr.get()), fechou, mudou_fsr,
                                  INTERP_OPCOES.get(self.tl_interp, 0), mudou_interp,
@@ -6571,6 +6800,8 @@ def converter_para_iso(info, pasta_destino, progresso, cancelar):
 class Conversor:
     def abrir_conversor(self):
         if getattr(self, "_cv_janela", None) and self._cv_janela.winfo_exists():
+            self._cv_janela.deiconify()             # pode estar minimizada
+            self._cv_janela.lift()
             self._cv_janela.focus()
             return
         j = self._janela("Converter para ISO", 520, 470)
@@ -8963,7 +9194,7 @@ class Trofeus:
         if not editaveis:
             return
         fmt = formato_data()
-        j = self._janela("Data e hora", 600, 600)
+        j = self._janela("Data e hora", 600, 600, modal=True)   # aplica no jogo escolhido: trava a lista
         f_tit = ctk.CTkFont(family=F_LIGHT, size=22)
         f_txt = ctk.CTkFont(family=F_REG, size=12)
         f_n = ctk.CTkFont(family=F_SEMI, size=12)
@@ -9244,7 +9475,7 @@ class Atualizacao:
             self.dialogo("Atualização", "Espere o envio para o PS3 terminar e tente de novo.", cancelar=False)
             return
         import tempfile
-        j = self._janela("Atualização", 440, 180)
+        j = self._janela("Atualização", 440, 180, modal=True)     # um download só
         ctk.CTkLabel(j, text=f"Baixando o PSTudo {info['versao']}…", font=ctk.CTkFont(family=F_LIGHT, size=20),
                      text_color=BRANCO).pack(anchor="w", padx=26, pady=(22, 10))
         barra = ctk.CTkProgressBar(j, height=10, progress_color="#0070D1")
@@ -9415,6 +9646,7 @@ class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, 
         self.root.after(300, self.buscar_ps3)
         self.root.after(4000, self.procurar_atualizacao_ao_abrir)
         self.root.after(3000, self._cfg_preparar)
+        self.root.after(3600, self._tl_painel_preparar)
         self.root.protocol("WM_DELETE_WINDOW", self.fechar)
 
     def _montar_base(self):
@@ -10381,6 +10613,7 @@ class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, 
     def _reconstruir_ja(self, escala):
         self.limpar()
         self._cfg_descartar()                    # a página guardada das configurações era do tamanho antigo
+        self._tl_painel_descartar()
         pintores = self.__dict__.setdefault("_pintores", {})
         perto = [k for k in pintores if abs(k - escala) < 0.015]     # tamanho quase igual: aproveita as imagens
         if perto:
@@ -10397,6 +10630,7 @@ class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, 
         self._mostrar_aba(self.aba)
         self.root.after(1500, self._preparar_tamanhos)
         self.root.after(2500, self._cfg_preparar)
+        self.root.after(3100, self._tl_painel_preparar)
         if self.enviando and getattr(self, "ultimo_prog", None):
             self._atualizar_aba_envio(min(1.0, self.ultimo_prog[0] / self.ultimo_prog[1]))
 
