@@ -41,6 +41,13 @@ public:
     const char* ampliacao_usada() const { return amp_usada_; }
     bool hdr_usado() const { return hdr_usado_; }
     HANDLE espera() const { return espera_troca_; }      // sinaliza quando cabe mais uma imagem na fila
+    // medição do ritmo: qual Present apareceu na tela, em que batida do monitor e em que instante
+    bool estatisticas(DXGI_FRAME_STATISTICS& st) const { return troca_ && SUCCEEDED(troca_->GetFrameStatistics(&st)); }
+    UINT ultimo_present() const {
+        UINT n = 0;
+        if (troca_) troca_->GetLastPresentCount(&n);
+        return n;
+    }
     Rtx rtx;
 
 private:

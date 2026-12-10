@@ -6,15 +6,23 @@
 //   - comandos: uma linha por comando na entrada padrão (ampliacao, nitidez, faixa, vsync, comparar, hdr,
 //     aviso, rotulos, foto, teclas_sair, sair);
 //   - respostas: uma linha por evento na saída padrão (pronto, estado, tecla, log, fechou).
+//
+// Ritmo: a placa USB entrega cada quadro com alguns milissegundos de tremida, e o PSTudo ainda gasta um
+// pouco para converter e passar adiante. Mostrar cada quadro no instante em que chega deixa os intervalos
+// na tela irregulares (num monitor de 200 Hz, o quadro cai às vezes uma batida antes, às vezes uma depois).
+// O PSTudo manda junto o horário "alisado" do quadro (reta pelas entregas mais rápidas) e aqui cada quadro
+// vai para a tela nesse horário + uma folga pequena, medida sem parar (quase a maior tremida recente).
 #include "comum.h"
 #include "motor.h"
 #include <timeapi.h>
+#include <avrt.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <cstdio>
 #include <deque>
 #include <mutex>
+#include <numeric>
 #include <thread>
 #include <vector>
 
@@ -170,6 +178,16 @@ int wmain(int argc, wchar_t** argv) {
     const std::wstring nome_mem = argumento(argc, argv, L"--memoria");
     const std::wstring nome_ev = argumento(argc, argv, L"--evento");
     const bool compativel = tem(argc, argv, L"--compativel");
+    // --janela x y largura altura: janela comum, atrás das outras (só para os testes de ritmo)
+    const std::wstring jan_teste = argumento(argc, argv, L"--janela");
+    RECT r_teste{};
+    const bool teste = !jan_teste.empty() &&
+                       swscanf_s(jan_teste.c_str(), L"%ld,%ld,%ld,%ld", &r_teste.left, &r_teste.top, &r_teste.right,
+                                 &r_teste.bottom) == 4;
+    // a thread que mostra os quadros tem prioridade (o Windows dá preferência a ela, como num jogo)
+    DWORD tarefa_mm = 0;
+    HANDLE mm = AvSetMmThreadCharacteristicsW(L"Games", &tarefa_mm);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
 
     // memória compartilhada com os quadros
     HANDLE ev_quadro = nullptr;
@@ -191,7 +209,8 @@ int wmain(int argc, wchar_t** argv) {
     MONITORINFOEXW mi{};
     mi.cbSize = sizeof(mi);
     GetMonitorInfoW(mon, &mi);
-    const RECT r = mi.rcMonitor;
+    const RECT r = teste ? RECT{r_teste.left, r_teste.top, r_teste.left + r_teste.right, r_teste.top + r_teste.bottom}
+                         : mi.rcMonitor;
     const uint32_t larg = r.right - r.left, alt = r.bottom - r.top;
     // 1 pixel a mais que o monitor: o Windows não trata como tela cheia exclusiva (Discord e OBS capturam)
     const uint32_t alt_total = alt + (compativel ? 1 : 0);
@@ -210,7 +229,7 @@ int wmain(int argc, wchar_t** argv) {
     wc.lpszClassName = L"PSTudoTela";
     wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
     RegisterClassExW(&wc);
-    HWND janela = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"PSTudo — Tela", WS_POPUP, r.left, r.top,
+    HWND janela = CreateWindowExW(teste ? WS_EX_NOACTIVATE : WS_EX_APPWINDOW, wc.lpszClassName, L"PSTudo — Tela", WS_POPUP, r.left, r.top,
                                   int(larg), int(alt_total), nullptr, nullptr, wc.hInstance, nullptr);
     if (!janela) {
         enviar("erro janela");
@@ -223,8 +242,13 @@ int wmain(int argc, wchar_t** argv) {
         DestroyWindow(janela);
         return 4;
     }
-    ShowWindow(janela, SW_SHOW);
-    SetForegroundWindow(janela);
+    if (teste) {
+        ShowWindow(janela, SW_SHOWNOACTIVATE);
+        SetWindowPos(janela, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    } else {
+        ShowWindow(janela, SW_SHOW);
+        SetForegroundWindow(janela);
+    }
     std::thread(ler_entrada).detach();
 
     auto disp = [](Disponivel d) { return std::to_string(int(d)); };
@@ -246,12 +270,107 @@ int wmain(int argc, wchar_t** argv) {
     double t_fps = agora();
     bool sujo = true;
 
+    // ---- ritmo (ver o começo do arquivo)
+    bool ritmo = true;                       // "ritmo 0" volta ao jeito antigo (mostra assim que chega)
+    double folga = 0.004;                    // espera depois do horário do quadro (segundos)
+    std::deque<double> atrasos;              // chegada aqui - horário do quadro, dos últimos ~3 s
+    int desde_folga = 0;
+    QuadroNovo pend;                         // quadro esperando a hora dele
+    bool tem_pend = false;
+    double alvo_pend = 0;
+    HANDLE relogio = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!relogio) relogio = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+    auto armar = [&](double quando) {
+        LARGE_INTEGER d;
+        d.QuadPart = -std::max<LONGLONG>(1, LONGLONG((quando - agora()) * 1e7));    // relativo, em 100 ns
+        SetWaitableTimer(relogio, &d, 0, nullptr, nullptr, FALSE);
+    };
+    auto percentil = [](std::vector<double> v, double p) {
+        if (v.empty()) return 0.0;
+        const size_t k = std::min(v.size() - 1, size_t(p * double(v.size() - 1) + 0.5));
+        std::nth_element(v.begin(), v.begin() + k, v.end());
+        return v[k];
+    };
+
+    // ---- medição (vai para o registro do PSTudo a cada 5 s)
+    std::vector<double> med_atraso, med_present, med_tela;
+    std::vector<int> med_batidas;
+    int med_perdidos = 0, med_novos = 0;
+    double t_med = agora(), t_ult_present = 0;
+    std::deque<UINT> ids_novos;              // Presents que levaram um quadro novo da placa
+    UINT ult_visto = 0, ult_id_tela = 0, ult_refresh = 0;
+    LONGLONG ult_qpc = 0;
+    auto medir_tela = [&] {
+        DXGI_FRAME_STATISTICS st{};
+        if (!motor.estatisticas(st) || st.PresentCount == ult_visto) return;
+        ult_visto = st.PresentCount;
+        auto it = std::find(ids_novos.begin(), ids_novos.end(), st.PresentCount);
+        if (it == ids_novos.end()) return;
+        if (ult_id_tela && it != ids_novos.begin() && *(it - 1) == ult_id_tela && ult_qpc) {
+            med_tela.push_back(double(st.SyncQPCTime.QuadPart - ult_qpc) / double(freq.QuadPart));
+            med_batidas.push_back(int(st.SyncRefreshCount - ult_refresh));
+        }
+        ult_id_tela = st.PresentCount;
+        ult_refresh = st.SyncRefreshCount;
+        ult_qpc = st.SyncQPCTime.QuadPart;
+    };
+    auto mostrar = [&](const QuadroNovo* q) {
+        WaitForSingleObjectEx(motor.espera(), 100, TRUE);
+        if (!motor.desenhar(aj, q)) return false;
+        if (q) {
+            mostradas++;
+            med_novos++;
+            const double ag = agora();
+            if (t_ult_present > 0 && ag - t_ult_present < 0.25) med_present.push_back(ag - t_ult_present);
+            t_ult_present = ag;
+            ids_novos.push_back(motor.ultimo_present());
+            if (ids_novos.size() > 32) ids_novos.pop_front();
+        }
+        return true;
+    };
+    auto relatorio = [&] {
+        auto ms = [](double s) {
+            char b[16];
+            snprintf(b, sizeof(b), "%.1f", s * 1000);
+            return std::string(b);
+        };
+        auto resumo = [&](const std::vector<double>& v) {
+            if (v.empty()) return std::string("-");
+            const double m = std::accumulate(v.begin(), v.end(), 0.0) / v.size();
+            double d = 0;
+            for (double x : v) d += (x - m) * (x - m);
+            d = std::sqrt(d / v.size());
+            return ms(m) + " ms (desvio " + ms(d) + ", máx " + ms(*std::max_element(v.begin(), v.end())) + ")";
+        };
+        std::string bat;
+        if (!med_batidas.empty()) {
+            std::vector<int> c(16, 0);
+            for (int b : med_batidas) c[std::clamp(b, 0, 15)]++;
+            for (int i = 0; i < 16; i++)
+                if (c[i]) bat += (bat.empty() ? "" : " ") + std::to_string(i) + "x" + std::to_string(c[i]);
+        }
+        const double dur = std::max(0.001, agora() - t_med);
+        registrar("Ritmo " + std::string(ritmo ? "ligado" : "desligado") + ": " +
+                  std::to_string(int(std::lround(med_novos / dur))) + " quadros/s; chegada atrás do horário: p50 " +
+                  ms(percentil(med_atraso, 0.5)) + " p95 " + ms(percentil(med_atraso, 0.95)) + " máx " +
+                  ms(med_atraso.empty() ? 0 : *std::max_element(med_atraso.begin(), med_atraso.end())) +
+                  " ms; folga " + ms(folga) + " ms; Present a cada " + resumo(med_present) + "; na tela a cada " +
+                  resumo(med_tela) + (bat.empty() ? "" : " em batidas [" + bat + "]") + "; pulados " +
+                  std::to_string(med_perdidos));
+        med_atraso.clear();
+        med_present.clear();
+        med_tela.clear();
+        med_batidas.clear();
+        med_perdidos = med_novos = 0;
+        t_med = agora();
+    };
+
     while (rodando) {
         const double idade = agora() - t_aviso;
         const bool animando = !aviso.empty() && idade < 1.3;
-        HANDLE hs[2] = {ev_quadro, ev_cmd};
+        HANDLE hs[3] = {ev_quadro, ev_cmd, relogio};
         const DWORD espera = animando ? (aj.vsync ? 0 : 8) : 50;
-        MsgWaitForMultipleObjectsEx(2, hs, espera, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        MsgWaitForMultipleObjectsEx(3, hs, espera, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             TranslateMessage(&msg);
@@ -275,6 +394,7 @@ int wmain(int argc, wchar_t** argv) {
             else if (k == "vsync") aj.vsync = n != 0;
             else if (k == "comparar") aj.comparar = n != 0;
             else if (k == "hdr") aj.hdr = n != 0;
+            else if (k == "ritmo") ritmo = n != 0;
             else if (k == "teclas_sair") {
                 teclas_sair.clear();
                 const char* p = v.c_str();
@@ -301,6 +421,7 @@ int wmain(int argc, wchar_t** argv) {
         // quadro novo da placa?
         QuadroNovo q;
         bool novo = false;
+        double t_quadro = 0;
         if (cab && cab->seq != ultimo_seq) {
             const uint32_t v = cab->ultima;
             if (v < cab->vagas && v < 8) {
@@ -311,6 +432,7 @@ int wmain(int argc, wchar_t** argv) {
                 q.w = s->w;
                 q.h = s->h;
                 q.stride = s->stride;
+                t_quadro = cab->versao >= 2 ? s->t : 0.0;
                 q.ainda_valido = [s, fim] {
                     MemoryBarrier();
                     return s->seq_ini == fim;
@@ -321,15 +443,56 @@ int wmain(int argc, wchar_t** argv) {
         }
         const double id2 = agora() - t_aviso;
         motor.opacidade_aviso(aviso.empty() || id2 > 1.25 ? 0.0f : id2 < 1.0 ? 1.0f : float(1.0 - (id2 - 1.0) / 0.25));
-        if (novo || sujo || animando) {
-            WaitForSingleObjectEx(motor.espera(), 100, TRUE);
-            if (!motor.desenhar(aj, novo ? &q : nullptr)) {
+        if (novo) {
+            const double ag = agora();
+            const double atras = ag - t_quadro;
+            // horário com sentido (mesmo relógio, quadro recente): entra no ritmo
+            const bool com_hora = t_quadro > 0 && atras > -0.02 && atras < 0.25;
+            if (com_hora) {
+                med_atraso.push_back(atras);
+                atrasos.push_back(atras);
+                if (atrasos.size() > 180) atrasos.pop_front();
+                if (++desde_folga >= 15 && atrasos.size() >= 30) {
+                    desde_folga = 0;
+                    // quase a maior tremida recente + 1 ms; sobe na hora, desce devagar
+                    const double alvo = std::clamp(percentil(std::vector<double>(atrasos.begin(), atrasos.end()), 0.97) +
+                                                       0.001, 0.0, 0.014);
+                    folga = alvo > folga ? alvo : folga + (alvo - folga) * 0.15;
+                }
+            }
+            if (tem_pend) {                      // o anterior ainda esperava: chegou outro antes da hora dele
+                med_perdidos++;
+                tem_pend = false;
+            }
+            const double alvo = t_quadro + folga;
+            if (ritmo && com_hora && alvo - ag > 0.0003) {
+                pend = q;
+                tem_pend = true;
+                alvo_pend = alvo;
+                armar(alvo);
+            } else {
+                if (!mostrar(&q)) {
+                    enviar("erro desenho");
+                    break;
+                }
+                sujo = false;
+            }
+        }
+        if (tem_pend && agora() >= alvo_pend - 0.0002) {
+            tem_pend = false;
+            if (!mostrar(&pend)) {
                 enviar("erro desenho");
                 break;
             }
-            if (novo) mostradas++;
+            sujo = false;
+        } else if (!tem_pend && (sujo || animando)) {
+            if (!mostrar(nullptr)) {
+                enviar("erro desenho");
+                break;
+            }
             sujo = false;
         }
+        medir_tela();
         const double ag = agora();
         if (ag - t_fps >= 1.0) {
             enviar("estado fps=" + std::to_string(mostradas / (ag - t_fps)) + " amp=" + motor.ampliacao_usada() +
@@ -337,7 +500,13 @@ int wmain(int argc, wchar_t** argv) {
             mostradas = 0;
             t_fps = ag;
         }
+        if (ag - t_med >= 5.0) {
+            if (med_novos) relatorio();
+            else t_med = ag;
+        }
     }
+    if (relogio) CloseHandle(relogio);
+    if (mm) AvRevertMmThreadCharacteristics(mm);
     motor.encerrar();
     DestroyWindow(janela);
     enviar("fechou");

@@ -29,7 +29,7 @@ set FXC=fxc /nologo /O3 /Qstrip_reflect /Qstrip_debug
 %FXC% /T ps_5_0 /E Ps /Vn g_compoe_ps /Fh src\gerado\compoe_ps.h shaders\compoe.hlsl || goto erro
 
 rc /nologo /fo obj\recursos.res src\recursos.rc || goto erro
-cl /nologo /O2 /MT /EHsc /std:c++20 /utf-8 /W3 /DUNICODE /D_UNICODE /Fo"obj\\" src\main.cpp src\motor.cpp src\rtx.cpp obj\recursos.res /Fe"bin\PSTudoTela.exe" /link d3d12.lib dxgi.lib d3d11.lib user32.lib gdi32.lib winmm.lib || goto erro
+cl /nologo /O2 /MT /EHsc /std:c++20 /utf-8 /W3 /DUNICODE /D_UNICODE /Fo"obj\\" src\main.cpp src\motor.cpp src\rtx.cpp obj\recursos.res /Fe"bin\PSTudoTela.exe" /link d3d12.lib dxgi.lib d3d11.lib user32.lib gdi32.lib winmm.lib avrt.lib || goto erro
 
 echo.
 echo Pronto: tela\bin\PSTudoTela.exe

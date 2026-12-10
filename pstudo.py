@@ -37,7 +37,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageTk
 APP_NOME = "PSTudo"
 # Media Foundation: as "transformações na placa de vídeo" do OpenCV impedem muitas placas de captura de abrir
 os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
-APP_VERSAO = "1.7.0"
+APP_VERSAO = "1.7.1"
 
 
 def _pasta_dados():
@@ -4653,15 +4653,20 @@ class TelaCheiaDX(TelaCheiaGPU):
             raise RuntimeError("PSTudoTela.exe não encontrado")
         nome = f"PSTudoTela_{os.getpid()}_{id(self) & 0xFFFFFF:x}"
         mm = mmap.mmap(-1, 4096 + DX_VAGAS * DX_BYTES, tagname=nome)
-        struct.pack_into("<IIII", mm, 0, 0x54545350, 1, DX_VAGAS, DX_BYTES)
+        struct.pack_into("<IIII", mm, 0, 0x54545350, 2, DX_VAGAS, DX_BYTES)     # 2: com o horário do quadro
         k32 = ctypes.windll.kernel32
         k32.CreateEventW.restype = ctypes.c_void_p
         k32.SetEvent.argtypes = [ctypes.c_void_p]
         k32.CloseHandle.argtypes = [ctypes.c_void_p]
         ev = k32.CreateEventW(None, False, False, nome + "_ev")
         vista = np.frombuffer(mm, dtype=np.uint8)
+        _prioridade_thread("Capture")
+        troca_gil = sys.getswitchinterval()
+        sys.setswitchinterval(0.001)          # as threads de vídeo esperam menos pela vez delas no Python
         try:
             args = [exe, "--memoria", nome, "--evento", nome + "_ev"] + (["--compativel"] if self.compativel else [])
+            if os.environ.get("PSTUDO_TELA_JANELA"):        # testes: janela pequena atrás das outras
+                args += ["--janela", os.environ["PSTUDO_TELA_JANELA"]]
             self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.DEVNULL, **_sem_janela())
             threading.Thread(target=self._ler_motor, daemon=True).start()
@@ -4679,8 +4684,9 @@ class TelaCheiaDX(TelaCheiaGPU):
                     self.cap.novo.wait(0.05)
                     self.cap.novo.clear()
                     continue
-                q = self.cap.quadro
                 ultimo_n = self.cap.n
+                par = self.cap.ultimo
+                q, t_q = par if par else (self.cap.quadro, 0.0)
                 if q is None or q.ndim != 3 or q.shape[2] != 3 or q.nbytes > DX_BYTES:
                     continue
                 h, w = q.shape[:2]
@@ -4689,6 +4695,7 @@ class TelaCheiaDX(TelaCheiaGPU):
                 o, ini = 64 + vaga * 64, 4096 + vaga * DX_BYTES
                 struct.pack_into("<Q", mm, o, seq)                       # começo da escrita
                 vista[ini:ini + q.nbytes] = np.ascontiguousarray(q).reshape(-1)
+                struct.pack_into("<d", mm, o + 32, float(t_q))           # horário alisado (o motor faz o ritmo)
                 struct.pack_into("<QIII", mm, o + 8, seq, w, h, w * 3)   # fim da escrita
                 struct.pack_into("<I", mm, 16, vaga)
                 struct.pack_into("<Q", mm, 24, seq)
@@ -4703,6 +4710,7 @@ class TelaCheiaDX(TelaCheiaGPU):
                 self.fonte_fps = getattr(self.cap, "fps_distintos", 0.0)
         finally:
             self.rodando = False
+            sys.setswitchinterval(troca_gil)
             p = self.proc
             if p is not None:
                 self._cmd("sair")
@@ -4866,6 +4874,24 @@ def listar_placas_mf():
         return []
 
 
+def _prioridade_thread(tarefa="Capture"):
+    """Pede ao Windows preferência para a thread atual (leitura da placa e envio dos quadros para a tela):
+    com o PC ocupado, ela não fica esperando a vez e os quadros não chegam com tranco."""
+    if not WIN:
+        return
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        k32.GetCurrentThread.restype = ctypes.c_void_p
+        k32.SetThreadPriority.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        k32.SetThreadPriority(k32.GetCurrentThread(), 2)          # THREAD_PRIORITY_HIGHEST
+        avrt = ctypes.windll.avrt
+        avrt.AvSetMmThreadCharacteristicsW.restype = ctypes.c_void_p
+        avrt.AvSetMmThreadCharacteristicsW(tarefa, ctypes.byref(ctypes.c_uint32()))
+    except Exception:
+        pass
+
+
 class LeitorMF:
     """Lê a placa direto pelo Media Foundation (IMFSourceReader), sem o OpenCV no meio.
 
@@ -4913,6 +4939,7 @@ class LeitorMF:
             "video": guid("73646976-0000-0010-8000-00aa00389b71"),
             "avancado": guid("0f81da2c-b537-4672-a8b2-a681b17307a3"),
             "hw": guid("a634a91c-822b-41b9-a494-4de4643612b0"),
+            "baixo_atraso": guid("9c27891a-ed7a-40e1-88e8-b22727a024ee"),     # MF_LOW_LATENCY
             "rgb32": sub(0x16), "rgb24": sub(0x14),
         }
         try:
@@ -4970,9 +4997,10 @@ class LeitorMF:
         self._fonte = fonte
         # leitor com o decodificador de software do Windows liberado (para o MJPEG), sem aceleração
         ra = ct.c_void_p()
-        mfplat.MFCreateAttributes(ct.byref(ra), 2)
+        mfplat.MFCreateAttributes(ct.byref(ra), 3)
         self._m(ra, 21, PG, U32)(ra, ct.byref(G["avancado"]), 1)
         self._m(ra, 21, PG, U32)(ra, ct.byref(G["hw"]), 0)
+        self._m(ra, 21, PG, U32)(ra, ct.byref(G["baixo_atraso"]), 1)      # sem fila de quadros velhos
         leitor = ct.c_void_p()
         hr = mfrw.MFCreateSourceReaderFromMediaSource(fonte, ra, ct.byref(leitor))
         self._soltar(ra)
@@ -5423,6 +5451,7 @@ class Captura:
         self.formato, self.preferido, self.ao_escolher = formato, preferido, ao_escolher
         self.quadro = None
         self.t = 0.0
+        self.ultimo = None                               # (quadro, horário alisado) do mesmo quadro, juntos
         self.n = 0
         self.erro = None
         self.rodando = True
@@ -5484,6 +5513,7 @@ class Captura:
             n += 1
             ok_tam = q.shape[1] == w and q.shape[0] == h
             self.quadro, self.t = q, time.perf_counter()
+            self.ultimo = (q, self.t)
             self.tamanho = (q.shape[1], q.shape[0])
             self.n += 1
             self.novo.set()
@@ -5533,6 +5563,7 @@ class Captura:
     def _loop(self):
         import cv2
         import numpy as np
+        _prioridade_thread("Capture")
         cap, fcc = self._abrir_melhor(cv2)
         if cap is None:
             self.erro = "abrir"
@@ -5621,6 +5652,7 @@ class Captura:
                         self.faixa_detectada = "completa"
             self.t = estimado
             self.quadro = q
+            self.ultimo = (q, estimado)
             self.tamanho = (q.shape[1], q.shape[0])
             self.n += 1
             self.novo.set()

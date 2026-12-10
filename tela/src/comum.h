@@ -34,11 +34,13 @@ struct VagaQuadro {
     volatile uint64_t seq_ini;      // escrito antes dos dados
     volatile uint64_t seq_fim;      // escrito depois dos dados
     volatile uint32_t w, h, stride;
-    uint8_t pad[64 - 28];
+    uint32_t pad_t;
+    volatile double t;              // versão 2: horário alisado do quadro na placa (QPC em segundos; 0 = sem)
+    uint8_t pad[64 - 40];
 };
 struct CabecalhoQuadros {
     uint32_t magia;                 // 'PSTT'
-    uint32_t versao;                // 1
+    uint32_t versao;                // 1 ou 2 (2 = cada vaga traz o horário do quadro)
     uint32_t vagas;
     uint32_t bytes_vaga;
     volatile uint32_t ultima;       // vaga do quadro mais novo
