@@ -37,7 +37,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageTk
 APP_NOME = "PSTudo"
 # Media Foundation: as "transformações na placa de vídeo" do OpenCV impedem muitas placas de captura de abrir
 os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
-APP_VERSAO = "1.7.1"
+APP_VERSAO = "1.8.0"
 
 
 def _pasta_dados():
@@ -1184,6 +1184,7 @@ class Extras:
         self.root.after(1500, self._preparar_tamanhos)
 
     def _mostrar_aba(self, k):
+        self.c.itemconfigure("credito", state="hidden" if k == "tela" else "normal")   # a barra da Tela fica ali
         {"enviar": self._tela_enviar, "arquivos": self.tela_arquivos, "rap": self.tela_rap,
          "console": self.tela_console, "tela": self.tela_espelho,
          "updates": self.tela_updates, "trofeus": self.tela_trofeus, "config": self.tela_config}[k]()
@@ -8118,6 +8119,19 @@ TROP_MAGIC = 0x818F54AD00010000
 TROP_SYNC = 0x00010000          # já foi para a PSN
 TROP_NAO_SYNC = 0x00001000      # destravado só no console
 TIPOS_TROFEU = {1: "Platina", 2: "Ouro", 3: "Prata", 4: "Bronze"}
+ORDEM_RARIDADE = (1, 2, 3, 4)          # da mais rara (Platina) para a mais comum (Bronze)
+CORES_TROFEU = {1: "#9FD8F5", 2: "#F5C542", 3: "#C9D1DC", 4: "#D08A55"}
+FILTROS_TROFEU = {"todos": "Todos", "liberados": "Liberados", "bloqueados": "Não liberados"}
+
+
+def ordenar_por_raridade(trofeus):
+    """Platina, Ouro, Prata e Bronze; dentro de cada um, na ordem do jogo."""
+    return sorted(trofeus, key=lambda t: (ORDEM_RARIDADE.index(t["tipo"]) if t["tipo"] in ORDEM_RARIDADE else 9,
+                                          t["id"]))
+
+
+MSG_JOGO_NAO_ABERTO = ("Este jogo ainda não foi aberto neste PS3 (a lista de troféus veio da PSN). Abra o jogo "
+                       "uma vez no PS3, até o menu, e depois clique em Ler de novo.")
 
 
 class ErroTrofeu(Exception):
@@ -8404,6 +8418,8 @@ class TropTrns:
         self.capacidade = (fim - ofs4) // self.passo - 1
         self.tipo_bloco = struct.unpack_from(">I", d, ofs4)[0]
         self.contagem = struct.unpack_from(">I", d, self.b3 + 20)[0]     # ganhos + 1
+        if self.contagem == 0 and not any(d[self.b3 + 20:self.b3 + 192]):
+            raise ErroTrofeu(MSG_JOGO_NAO_ABERTO)
         if not 1 <= self.contagem <= self.capacidade + 1:
             raise ErroTrofeu("contagem estranha no TROPTRNS.DAT")
 
@@ -8513,9 +8529,7 @@ def destravar_trofeus(arquivos, ids, agora=None):
     if usr.npcomm and trns.npcomm and usr.npcomm != trns.npcomm:
         raise ErroTrofeu("TROPUSR.DAT e TROPTRNS.DAT são de jogos diferentes.")
     trns.conferir_formato(usr.total)
-    ganhos = {g["id"] for g in trns.ganhos()}
-    if ganhos != {i for i in range(usr.total) if usr.info(i)["destravado"]}:
-        raise ErroTrofeu("TROPUSR.DAT e TROPTRNS.DAT não concordam sobre os troféus ganhos. Nada foi alterado.")
+    _conferir_ganhos(usr, trns)
     t = tempo_ps3(agora)
     ultimo = max(trns.maior_tempo(), usr.maior_tempo())
     if t <= ultimo:
@@ -8567,6 +8581,15 @@ def formato_data():
     return "%m/%d/%Y" if IDIOMA.get("atual") == "en" else "%d/%m/%Y"
 
 
+def _conferir_ganhos(usr, trns):
+    """Todo troféu do TROPTRNS.DAT (ganho neste PS3) precisa estar ganho no TROPUSR.DAT. O contrário só vale para
+    os que vieram da PSN (ganhos em outro aparelho): esses ficam só no TROPUSR.DAT."""
+    locais = {g["id"] for g in trns.ganhos()}
+    ganhos = {i for i in range(usr.total) if usr.info(i)["destravado"]}
+    if not locais <= ganhos or any(not usr.info(i)["sync"] for i in ganhos - locais):
+        raise ErroTrofeu("TROPUSR.DAT e TROPTRNS.DAT não concordam sobre os troféus ganhos. Nada foi alterado.")
+
+
 def _abrir_trofeus(arquivos):
     """Confere assinatura e coerência; devolve (pfd, usr, trns)."""
     pfd = Pfd(arquivos["PARAM.PFD"])
@@ -8579,9 +8602,7 @@ def _abrir_trofeus(arquivos):
     if usr.npcomm and trns.npcomm and usr.npcomm != trns.npcomm:
         raise ErroTrofeu("TROPUSR.DAT e TROPTRNS.DAT são de jogos diferentes.")
     trns.conferir_formato(usr.total)
-    ganhos = {g["id"] for g in trns.ganhos()}
-    if ganhos != {i for i in range(usr.total) if usr.info(i)["destravado"]}:
-        raise ErroTrofeu("TROPUSR.DAT e TROPTRNS.DAT não concordam sobre os troféus ganhos. Nada foi alterado.")
+    _conferir_ganhos(usr, trns)
     return pfd, usr, trns
 
 
@@ -8677,6 +8698,44 @@ def listar_usuarios_ps3(ftp):
     return r
 
 
+def ler_xregistry(d, quer=None):
+    """Valores do /dev_flash2/etc/xRegistry.sys: {nome: int ou texto}. quer(nome) escolhe quais guardar."""
+    nomes, r = {}, {}
+    if d[:4] != b"\xbc\xad\xad\xbc":
+        return r
+    i = 0x10
+    while i + 5 < 0x10000:
+        _h, tam, _tipo = struct.unpack_from(">HHB", d, i)
+        if tam == 0 or tam > 0x100 or _h == 0xAABB:
+            break
+        nomes[i - 0x10] = d[i + 5:i + 5 + tam].decode("latin-1")
+        i += 5 + tam + 1
+    j = 0x10000
+    while j + 9 < len(d):
+        _f, off, _c, tam, tipo = struct.unpack_from(">HHHHB", d, j)
+        if off == 0xAABB or tam > 0x1000:
+            break
+        nome = nomes.get(off)
+        if nome and (quer is None or quer(nome)):
+            v = d[j + 9:j + 9 + tam]
+            r[nome] = struct.unpack(">I", v[:4])[0] if tipo == 1 and len(v) >= 4 else \
+                v.split(b"\0")[0].decode("utf-8", "ignore")
+        j += 9 + tam + 1
+    return r
+
+
+def ler_contas_ps3(ftp):
+    """(perfil em uso no PS3, {perfil: id da conta ou ""}) lidos do xRegistry.sys. Só leitura; sem senha nem e-mail."""
+    try:
+        d = ler_bytes_remoto(ftp, "/dev_flash2/etc/xRegistry.sys")
+    except ftplib.all_errors:
+        return None, {}
+    v = ler_xregistry(d, lambda n: n == "/setting/user/lastLoginUserId" or n.endswith("/npaccount/accountid"))
+    ultimo = v.get("/setting/user/lastLoginUserId")
+    contas = {n.split("/")[3]: str(x) for n, x in v.items() if n.endswith("/accountid")}
+    return (f"{ultimo:08d}" if isinstance(ultimo, int) and ultimo else None), contas
+
+
 def listar_trofeus_ps3(ftp, usuario, avisar=None):
     """Jogos com troféus do usuário: [{pasta, codigo, jogo, total, ganhos, erro}].
     Uma pasta que não dá para ler entra na lista com o motivo (em vez de sumir)."""
@@ -8689,7 +8748,7 @@ def listar_trofeus_ps3(ftp, usuario, avisar=None):
     except ftplib.all_errors:
         return r
     for nome, eh_pasta, _ in pastas:
-        if not eh_pasta:
+        if not eh_pasta or not nome.upper().startswith("NP"):      # _TROPSYS_ é do sistema, não é jogo
             continue
         pasta = f"{base}/{nome}"
         if avisar:
@@ -8705,11 +8764,15 @@ def listar_trofeus_ps3(ftp, usuario, avisar=None):
                 jogo = m.group(1).decode("utf-8", "ignore").strip()
                 break
         item = {"pasta": pasta, "codigo": nome, "jogo": html.unescape(jogo) or nome, "total": 0, "ganhos": 0,
-                "erro": ""}
+                "erro": "", "tipos": {}}
         try:
             usr = TropUsr(ler_bytes_remoto(ftp, f"{pasta}/TROPUSR.DAT"))
             item["total"] = usr.total
             item["ganhos"] = sum(1 for i in range(usr.total) if usr.info(i)["destravado"])
+            for i in range(usr.total):                       # [ganhos, total] de cada tipo
+                par = item["tipos"].setdefault(usr.tipo(i), [0, 0])
+                par[0] += usr.info(i)["destravado"]
+                par[1] += 1
         except ftplib.all_errors as e:
             item["erro"] = f"sem TROPUSR.DAT ({str(e)[:40]})"
         except (ErroTrofeu, struct.error, IndexError, ValueError) as e:
@@ -8726,6 +8789,34 @@ def baixar_pasta_trofeu(ftp, pasta):
             continue
         arqs[nome.upper()] = ler_bytes_remoto(ftp, f"{pasta}/{nome}")
     return arqs
+
+
+def pasta_cache_trofeu(codigo):
+    """Imagens do jogo (ICON0.PNG e TROPnnn.PNG) guardadas no PC: são iguais em todo perfil."""
+    return os.path.join(PASTA_DADOS, "imagens_trofeus", "".join(ch for ch in codigo if ch.isalnum() or ch in "_-"))
+
+
+def baixar_imagens_trofeu(ftp, pasta, codigo, nomes):
+    """Baixa do PS3 as imagens que ainda não estão no PC. Devolve os nomes que chegaram."""
+    destino = pasta_cache_trofeu(codigo)
+    os.makedirs(destino, exist_ok=True)
+    chegaram = []
+    for nome in nomes:
+        alvo = os.path.join(destino, nome)
+        if os.path.exists(alvo):
+            continue
+        try:
+            dados = ler_bytes_remoto(ftp, f"{pasta}/{nome}")
+        except ftplib.all_errors:
+            continue
+        if not dados.startswith(b"\x89PNG"):
+            continue
+        tmp = alvo + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(dados)
+        os.replace(tmp, alvo)
+        chegaram.append(nome)
+    return chegaram
 
 
 def pasta_backup_trofeus(usuario, codigo):
@@ -8779,99 +8870,6 @@ class Trofeus:
     def _tr_ativo(self):
         return self.aba == "trofeus" and getattr(self, "tr_lbl", None) is not None and self.tr_lbl.winfo_exists()
 
-    def tela_trofeus(self):
-        self.limpar()
-        st = self._tr()
-        p, c = self.p, self.c
-        x0, y0, w, h = 48, 116, 864, 466
-        c.create_image(p.px(x0 + w / 2), p.px(y0 + h / 2), tags="view",
-                       image=p.ret(w, h, 20, PAINEL_RGB + (255,), outline=(255, 255, 255, 30), largura=1))
-        fonte = ctk.CTkFont(family=F_REG, size=13)
-        fonte_b = ctk.CTkFont(family=F_SEMI, size=13)
-        painel = ctk.CTkFrame(self.root, fg_color=PAINEL, corner_radius=0, width=w - 28, height=h - 28)
-        painel.grid_propagate(False)
-        painel.pack_propagate(False)
-        c.create_window(p.px(x0 + 14), p.px(y0 + 14), window=painel, anchor="nw", tags="view")
-        self.widgets.append(painel)
-        painel.grid_columnconfigure(1, weight=1)
-        painel.grid_rowconfigure(1, weight=1)
-
-        def botao(pai_, texto, cmd, tipo="normal"):
-            cores = {"normal": (BTN, BTN_HOVER, BRANCO), "azul": ("#0070D1", "#1888F0", BRANCO),
-                     "perigo": ("#3A1620", "#5A1E2C", "#FCA5A5")}[tipo]
-            return ctk.CTkButton(pai_, text=texto, command=cmd, height=34, corner_radius=17, font=fonte_b, width=0,
-                                 fg_color=cores[0], hover_color=cores[1], text_color=cores[2],
-                                 text_color_disabled="#6B7488")
-        self._tr_botao = botao
-
-        topo = ctk.CTkFrame(painel, fg_color="transparent")
-        topo.grid(row=0, column=0, columnspan=2, sticky="ew", padx=8, pady=(6, 8))
-        ctk.CTkLabel(topo, text="Troféus do PS3", font=ctk.CTkFont(family=F_SEMI, size=15), text_color=BRANCO).pack(
-            side="left")
-        self.tr_usuario = None
-        if st["usuarios"] and len(st["usuarios"]) > 1:
-            nomes = [f"{n} ({u})" for u, n in st["usuarios"]]
-            atual = next((f"{n} ({u})" for u, n in st["usuarios"] if u == st["usuario"]), nomes[0])
-            self.tr_usuario = ctk.CTkOptionMenu(topo, values=nomes, command=self._tr_trocar_usuario, height=32,
-                                                fg_color=BTN, button_color=BTN_HOVER, font=fonte)
-            self.tr_usuario.set(atual)
-            self.tr_usuario.pack(side="left", padx=12)
-        self.tr_btn_ler = botao(topo, "Ler de novo", self.tr_ler)
-        self.tr_btn_ler.pack(side="right")
-        botao(topo, "Backups", self.tr_abrir_backups).pack(side="right", padx=6)
-
-        esq = ctk.CTkFrame(painel, fg_color="transparent", width=290)
-        esq.grid(row=1, column=0, sticky="nsew", padx=(8, 4))
-        esq.grid_propagate(False)
-        esq.grid_rowconfigure(1, weight=1)
-        esq.grid_columnconfigure(0, weight=1)
-        self.tr_busca = ctk.CTkEntry(esq, height=32, corner_radius=10, fg_color="#111C33", border_color="#26324D",
-                                     text_color=BRANCO, font=fonte, placeholder_text="Pesquisar jogo (nome ou ID)")
-        if st.get("busca"):
-            self.tr_busca.insert(0, st["busca"])
-        self.tr_busca.grid(row=0, column=0, sticky="ew", pady=(0, 6))
-        self.tr_busca.bind("<KeyRelease>", lambda e: self._tr_buscar())
-        self.tr_lista_jogos = ctk.CTkScrollableFrame(esq, fg_color="#0B1426", corner_radius=12,
-                                                     scrollbar_button_color="#1E2A44",
-                                                     scrollbar_button_hover_color="#2A3A5E")
-        self.tr_lista_jogos.grid(row=1, column=0, sticky="nsew")
-
-        dir_ = ctk.CTkFrame(painel, fg_color="transparent")
-        dir_.grid(row=1, column=1, sticky="nsew", padx=(4, 8))
-        dir_.grid_rowconfigure(1, weight=1)
-        dir_.grid_columnconfigure(0, weight=1)
-        self.tr_cab = ctk.CTkLabel(dir_, text="", font=ctk.CTkFont(family=F_SEMI, size=14), text_color=BRANCO,
-                                   anchor="w", justify="left", wraplength=480)
-        self.tr_cab.grid(row=0, column=0, sticky="ew", padx=4, pady=(0, 4))
-        self.tr_lista = ctk.CTkScrollableFrame(dir_, fg_color="#0B1426", corner_radius=12,
-                                               scrollbar_button_color="#1E2A44",
-                                               scrollbar_button_hover_color="#2A3A5E")
-        self.tr_lista.grid(row=1, column=0, sticky="nsew")
-
-        rod = ctk.CTkFrame(painel, fg_color="transparent")
-        rod.grid(row=2, column=0, columnspan=2, sticky="ew", padx=10, pady=(8, 2))
-        rod.grid_columnconfigure(0, weight=1)
-        self.tr_lbl = ctk.CTkLabel(rod, text="", font=fonte, text_color=CINZA, anchor="w", justify="left",
-                                   wraplength=430)
-        self.tr_lbl.grid(row=0, column=0, sticky="ew")
-        acoes = ctk.CTkFrame(rod, fg_color="transparent")
-        acoes.grid(row=0, column=1, sticky="e")
-        self.tr_btn_restaurar = botao(acoes, "Desfazer", self.tr_restaurar)
-        self.tr_btn_restaurar.pack(side="left", padx=(0, 6))
-        self.tr_btn_datas = botao(acoes, "Data e hora", self.tr_datas)
-        self.tr_btn_datas.pack(side="left", padx=(0, 6))
-        self.tr_btn_todos = botao(acoes, "Marcar os que faltam", self.tr_marcar_todos)
-        self.tr_btn_todos.pack(side="left", padx=(0, 6))
-        self.tr_btn_destravar = botao(acoes, "Destravar", self.tr_destravar, "azul")
-        self.tr_btn_destravar.pack(side="left")
-
-        self._tr_desenhar_jogos()
-        self._tr_desenhar_trofeus()
-        self._tr_msg(*st["msg"])
-        self._tr_botoes()
-        if st["jogos"] is None and not st["lendo"] and self.estado_ps3 == "ok":
-            self.tr_ler()
-
     def _tr_msg(self, texto, cor=CINZA):
         self._tr()["msg"] = (texto, cor)
         if self._tr_ativo():
@@ -8883,6 +8881,8 @@ class Trofeus:
         st = self._tr()
         livre = not st["ocupado"] and not st["lendo"] and self.estado_ps3 == "ok"
         info = st["lista"].get(st["sel"])
+        if isinstance(info, dict) and info.get("bloqueio"):
+            info = None                       # não dá para mexer neste jogo (o Desfazer continua valendo)
         faltam = [t for t in info["trofeus"] if not t["destravado"]] if isinstance(info, dict) else []
         self.tr_btn_ler.configure(state="normal" if livre else "disabled")
         self.tr_btn_todos.configure(state="normal" if livre and faltam else "disabled")
@@ -8909,102 +8909,547 @@ class Trofeus:
             self.root.after_cancel(self._tr_espera_busca)
         self._tr_espera_busca = self.root.after(120, self._tr_desenhar_jogos)   # espera parar de digitar
 
+    def tela_trofeus(self):
+        self.limpar()
+        st = self._tr()
+        st.setdefault("filtro", "todos")
+        p, c = self.p, self.c
+        px = p.px
+        x0, y0, w, h = 48, 116, 864, 466
+        c.create_image(px(x0 + w / 2), px(y0 + h / 2), tags="view",
+                       image=p.ret(w, h, 20, PAINEL_RGB + (255,), outline=(255, 255, 255, 30), largura=1))
+        fonte = ctk.CTkFont(family=F_REG, size=13)
+        fonte_b = ctk.CTkFont(family=F_SEMI, size=13)
+        painel = tk.Frame(self.root, bg=PAINEL, width=px(w - 28), height=px(h - 28), bd=0, highlightthickness=0)
+        painel.grid_propagate(False)
+        c.create_window(px(x0 + 14), px(y0 + 14), window=painel, anchor="nw", tags="view")
+        self.widgets.append(painel)
+        painel.grid_columnconfigure(1, weight=1)
+        painel.grid_rowconfigure(1, weight=1)
+        self._tr_fotos = getattr(self, "_tr_fotos", {})
+        self._tr_capas_lbl, self._tr_icones_lbl = {}, {}
+
+        def botao(pai_, texto, cmd, tipo="normal"):
+            cores = {"normal": (BTN, BTN_HOVER, BRANCO), "azul": ("#0070D1", "#1888F0", BRANCO),
+                     "perigo": ("#3A1620", "#5A1E2C", "#FCA5A5")}[tipo]
+            return ctk.CTkButton(pai_, text=texto, command=cmd, height=34, corner_radius=17, font=fonte_b, width=0,
+                                 fg_color=cores[0], hover_color=cores[1], text_color=cores[2],
+                                 text_color_disabled="#6B7488")
+        self._tr_botao = botao
+
+        # ---- topo: título, perfil do PS3 e botões
+        topo = tk.Frame(painel, bg=PAINEL)
+        topo.grid(row=0, column=0, columnspan=2, sticky="ew", padx=px(8), pady=(px(4), px(8)))
+        tk.Label(topo, text=traduzir("Troféus"), bg=PAINEL, fg=BRANCO, font=(F_LIGHT, -px(22))).pack(side="left")
+        self.tr_usuario = None
+        if st["usuarios"]:
+            rotulos = self._tr_rotulos()
+            nomes = [r_ for _, r_ in rotulos]
+            atual = next((r_ for u, r_ in rotulos if u == st["usuario"]), nomes[0])
+            chip = tk.Frame(topo, bg="#111C33", highlightthickness=1, highlightbackground="#26324D")
+            chip.pack(side="left", padx=(px(16), 0))
+            tk.Label(chip, text="👤", bg="#111C33", fg="#7FB2F0", font=(F_SYM, -px(13))).pack(
+                side="left", padx=(px(10), px(2)))
+            if len(nomes) > 1:
+                self.tr_usuario = ctk.CTkOptionMenu(chip, values=nomes, command=self._tr_trocar_usuario, height=30,
+                                                    fg_color="#111C33", button_color="#111C33",
+                                                    button_hover_color=BTN_HOVER, font=fonte_b, dynamic_resizing=True)
+                self.tr_usuario.set(atual)
+                self.tr_usuario.pack(side="left", padx=(0, px(4)))
+            else:
+                tk.Label(chip, text=atual, bg="#111C33", fg=BRANCO, font=(F_SEMI, -px(13))).pack(
+                    side="left", padx=(0, px(12)), pady=px(5))
+        self.tr_perfil_info = tk.Frame(topo, bg=PAINEL)
+        self.tr_perfil_info.pack(side="left", padx=(px(10), 0))
+        self.tr_btn_ler = botao(topo, "Ler de novo", self.tr_ler)
+        self.tr_btn_ler.pack(side="right")
+        botao(topo, "Backups", self.tr_abrir_backups).pack(side="right", padx=6)
+        self.tr_totais = tk.Frame(topo, bg=PAINEL)
+        self.tr_totais.pack(side="right", padx=(0, px(10)))
+
+        # ---- esquerda: jogos
+        esq = tk.Frame(painel, bg=PAINEL, width=px(278))
+        esq.grid(row=1, column=0, sticky="nsew", padx=(px(8), px(6)))
+        esq.grid_propagate(False)
+        esq.grid_rowconfigure(1, weight=1)
+        esq.grid_columnconfigure(0, weight=1)
+        self.tr_busca = ctk.CTkEntry(esq, height=32, corner_radius=10, fg_color="#111C33", border_color="#26324D",
+                                     text_color=BRANCO, font=fonte, placeholder_text="Pesquisar jogo (nome ou ID)")
+        if st.get("busca"):
+            self.tr_busca.insert(0, st["busca"])
+        self.tr_busca.grid(row=0, column=0, sticky="ew", pady=(0, px(6)))
+        self.tr_busca.bind("<KeyRelease>", lambda e: self._tr_buscar())
+        self.tr_lista_jogos = self._lista_canvas(esq)
+        self.tr_lista_jogos.caixa.grid(row=1, column=0, sticky="nsew")
+
+        # ---- direita: o jogo escolhido
+        dir_ = tk.Frame(painel, bg=PAINEL)
+        dir_.grid(row=1, column=1, sticky="nsew", padx=(px(6), px(8)))
+        dir_.grid_rowconfigure(2, weight=1)
+        dir_.grid_columnconfigure(0, weight=1)
+        self.tr_cab = tk.Frame(dir_, bg=PAINEL, height=px(84))
+        self.tr_cab.grid(row=0, column=0, sticky="ew", pady=(0, px(4)))
+        self.tr_cab.pack_propagate(False)
+        self.tr_barra = tk.Frame(dir_, bg=PAINEL, height=px(34))
+        self.tr_barra.grid(row=1, column=0, sticky="ew", pady=(0, px(4)))
+        self.tr_barra.pack_propagate(False)
+        self.tr_lista = self._lista_canvas(dir_)
+        self.tr_lista.caixa.grid(row=2, column=0, sticky="nsew")
+
+        # ---- rodapé: mensagem e ações
+        rod = tk.Frame(painel, bg=PAINEL)
+        rod.grid(row=2, column=0, columnspan=2, sticky="ew", padx=px(10), pady=(px(8), px(2)))
+        rod.grid_columnconfigure(0, weight=1)
+        self.tr_lbl = ctk.CTkLabel(rod, text="", font=ctk.CTkFont(family=F_REG, size=11), text_color=CINZA,
+                                   anchor="w", justify="left", wraplength=330)
+        self.tr_lbl.grid(row=0, column=0, sticky="ew")
+        acoes = tk.Frame(rod, bg=PAINEL)
+        acoes.grid(row=0, column=1, sticky="e")
+        self.tr_btn_restaurar = botao(acoes, "Desfazer", self.tr_restaurar)
+        self.tr_btn_restaurar.pack(side="left", padx=(0, 6))
+        self.tr_btn_datas = botao(acoes, "Data e hora", self.tr_datas)
+        self.tr_btn_datas.pack(side="left", padx=(0, 6))
+        self.tr_btn_todos = botao(acoes, "Marcar os que faltam", self.tr_marcar_todos)
+        self.tr_btn_todos.pack(side="left", padx=(0, 6))
+        self.tr_btn_destravar = botao(acoes, "Destravar", self.tr_destravar, "azul")
+        self.tr_btn_destravar.pack(side="left")
+
+        self._tr_desenhar_perfil()
+        self._tr_desenhar_jogos()
+        self._tr_desenhar_trofeus()
+        self._tr_msg(*st["msg"])
+        self._tr_botoes()
+        if st["jogos"] is None and not st["lendo"] and self.estado_ps3 == "ok":
+            self.tr_ler()
+
+    # ---------------- imagens (ficam guardadas no PC: da segunda vez em diante aparecem na hora)
+    def _tr_foto(self, codigo, nome, largura, altura, apagada=False, cobrir=False):
+        """PhotoImage de uma imagem do troféu já baixada, ou None. apagada = troféu ainda não ganho."""
+        caminho = os.path.join(pasta_cache_trofeu(codigo), nome)
+        chave = (caminho, largura, altura, apagada)
+        foto = self._tr_fotos.get(chave)
+        if foto is not None:
+            return foto
+        if not os.path.exists(caminho):
+            return None
+        try:
+            img = Image.open(caminho).convert("RGBA")
+            if cobrir:                          # preenche a caixa (corta as sobras)
+                esc = max(largura / img.width, altura / img.height)
+            else:
+                esc = min(largura / img.width, altura / img.height)
+            img = img.resize((max(1, round(img.width * esc)), max(1, round(img.height * esc))), Image.LANCZOS)
+            if cobrir:
+                l_, t_ = (img.width - largura) // 2, (img.height - altura) // 2
+                img = img.crop((l_, t_, l_ + largura, t_ + altura))
+            if apagada:                         # sem cor e escura: ainda não ganho
+                cinza = img.convert("LA").convert("RGBA")
+                img = Image.blend(Image.new("RGBA", img.size, (11, 20, 38, 255)), cinza, 0.45)
+            fundo = Image.new("RGBA", img.size, (15, 27, 51, 255))
+            fundo.alpha_composite(img)
+            foto = ImageTk.PhotoImage(fundo.convert("RGB"))
+        except Exception:
+            return None
+        if len(self._tr_fotos) > 600:
+            self._tr_fotos.clear()
+        self._tr_fotos[chave] = foto
+        return foto
+
+    def _tr_baixar_imagens(self, pedidos, ao_chegar):
+        """pedidos: [(codigo, pasta, [nomes])]. Baixa o que falta no PC; ao_chegar(codigo, nome) a cada uma."""
+        faltam = [(cod, pasta, [n for n in nomes if not os.path.exists(os.path.join(pasta_cache_trofeu(cod), n))])
+                  for cod, pasta, nomes in pedidos]
+        faltam = [x for x in faltam if x[2]]
+        if not faltam or self.estado_ps3 != "ok":
+            return
+
+        def trabalho(ftp):
+            for cod, pasta, nomes in faltam:
+                for nome in baixar_imagens_trofeu(ftp, pasta, cod, nomes):
+                    self.fila.put(("cb", lambda c_=cod, n_=nome: ao_chegar(c_, n_)))
+        self.em_thread(trabalho)
+
+    # ---------------- jogo escolhido: cabeçalho e troféus
+    def _tr_desenhar_cabecalho(self):
+        if not self._tr_ativo():
+            return
+        st = self._tr()
+        px = self.p.px
+        cab = self.tr_cab
+        for w_ in cab.winfo_children() + self.tr_barra.winfo_children():
+            w_.destroy()
+        cod = st["sel"]
+        if not cod:
+            nome = next((n for u, n in self._tr_rotulos() if u == st["usuario"]), "")
+            tk.Label(cab, text=nome or traduzir("Escolha um jogo"), bg=PAINEL, fg=BRANCO, font=(F_LIGHT, -px(22)),
+                     anchor="w").pack(fill="x", pady=(px(10), 0))
+            jogos = [j for j in st["jogos"] or [] if not j.get("erro")]
+            if jogos:
+                g = sum(j["ganhos"] for j in jogos)
+                n = sum(j["total"] for j in jogos)
+                completos = sum(1 for j in jogos if j["total"] and j["ganhos"] >= j["total"])
+                tk.Label(cab, bg=PAINEL, fg=CINZA, font=(F_REG, -px(12)), anchor="w", text=traduzir_modelo(
+                    "{0} jogos  •  {1} completos  •  {2} de {3} troféus ({4}%)", len(jogos), completos, g, n,
+                    int(g * 100 / n) if n else 0)).pack(fill="x", pady=(px(4), 0))
+            return
+        info = st["lista"].get(cod)
+        jogo = next((j for j in st["jogos"] or [] if j["codigo"] == cod), None)
+        foto = self._tr_foto(cod, "ICON0.PNG", px(146), px(80), cobrir=True)
+        capa = tk.Label(cab, bg="#16233F", image=foto, bd=0) if foto else \
+            tk.Label(cab, bg="#16233F", text="🏆", fg="#5D6679", font=(F_SYM, -px(26)), width=6)
+        capa.pack(side="left", padx=(0, px(12)), fill="y" if not foto else None)
+        col = tk.Frame(cab, bg=PAINEL)
+        col.pack(side="left", fill="both", expand=True)
+        linha1 = tk.Frame(col, bg=PAINEL)
+        linha1.pack(fill="x")
+        nome = jogo["jogo"] if jogo else cod
+        tk.Label(linha1, text=nome if len(nome) <= 34 else nome[:33] + "…", bg=PAINEL, fg=BRANCO,
+                 font=(F_SEMI, -px(16)), anchor="w").pack(side="left")
+        tk.Label(linha1, text=cod, bg=PAINEL, fg=CINZA_ESCURO, font=(F_REG, -px(10))).pack(side="left",
+                                                                                           padx=(px(8), 0))
+        if not isinstance(info, dict):
+            return
+        trofeus = info["trofeus"]
+        ganhos = sum(1 for t in trofeus if t["destravado"])
+        pct = int(ganhos * 100 / len(trofeus)) if trofeus else 0
+        linha2 = tk.Frame(col, bg=PAINEL)
+        linha2.pack(fill="x", pady=(px(4), px(2)))
+        barra = tk.Canvas(linha2, height=px(6), width=px(150), bg="#1E2A44", highlightthickness=0, bd=0)
+        barra.pack(side="left")
+        barra.create_rectangle(0, 0, int(px(150) * pct / 100), px(6), width=0,
+                               fill="#34D399" if pct >= 100 else "#3B82F6")
+        tk.Label(linha2, text=traduzir_modelo("{0} de {1} troféus  •  {2}%", ganhos, len(trofeus), pct), bg=PAINEL,
+                 fg=CINZA, font=(F_REG, -px(11))).pack(side="left", padx=(px(8), 0))
+        # quantos de cada tipo (da mais rara para a mais comum)
+        linha3 = tk.Frame(col, bg=PAINEL)
+        linha3.pack(fill="x", pady=(px(4), 0))
+        for tipo in ORDEM_RARIDADE:
+            do_tipo = [t for t in trofeus if t["tipo"] == tipo]
+            if not do_tipo:
+                continue
+            g = sum(1 for t in do_tipo if t["destravado"])
+            tk.Label(linha3, text="●", bg=PAINEL, fg=CORES_TROFEU[tipo], font=(F_SYM, -px(11))).pack(side="left")
+            tk.Label(linha3, text=f"{traduzir(TIPOS_TROFEU[tipo])} {g}/{len(do_tipo)}", bg=PAINEL, fg="#C9D1DC",
+                     font=(F_REG, -px(11))).pack(side="left", padx=(px(2), px(10)))
+        # filtro (e a ordem usada); se não der para mexer neste jogo, o aviso fica no lugar da ordem
+        aviso = self._tr_aviso_jogo(info)
+        tk.Label(self.tr_barra, text=traduzir(aviso or "Ordem: do mais raro (Platina) ao mais comum (Bronze)"),
+                 bg=PAINEL, fg="#FBBF24" if aviso else CINZA_ESCURO, font=(F_REG, -px(10)), anchor="w",
+                 justify="left", wraplength=px(330)).pack(side="left", padx=(px(2), 0))
+        seg = ctk.CTkSegmentedButton(self.tr_barra, values=[traduzir(x) for x in FILTROS_TROFEU.values()], height=28,
+                                     font=ctk.CTkFont(family=F_REG, size=11), selected_color="#0070D1",
+                                     selected_hover_color="#1888F0", unselected_color="#111C33",
+                                     unselected_hover_color="#1A2744", command=self._tr_filtrar)
+        seg.set(traduzir(FILTROS_TROFEU[st.get("filtro", "todos")]))
+        seg.pack(side="right")
+
+    def _tr_aviso_jogo(self, info):
+        """Frase curta quando este jogo não pode ser mexido agora (ou é de outra conta)."""
+        st = self._tr()
+        if not isinstance(info, dict):
+            return ""
+        if info.get("bloqueio") == MSG_JOGO_NAO_ABERTO:
+            return "Abra este jogo uma vez no PS3 e clique em Ler de novo para poder destravar."
+        if info.get("bloqueio"):
+            return "Não dá para destravar este jogo (veja o motivo embaixo)."
+        minha = st.get("contas", {}).get(st["usuario"], "")
+        if info.get("conta") and minha and info["conta"] != minha:
+            return "Estes troféus estão ligados a outra conta PSN, não à deste perfil."
+        return ""
+
+    def _tr_filtrar(self, valor):
+        st = self._tr()
+        for k, v in FILTROS_TROFEU.items():
+            if traduzir(v) == valor:
+                st["filtro"] = k
+        self._tr_dispor()
+
+    # ---------------- listas desenhadas num Canvas só (um widget por item deixava a aba lenta)
+    def _lista_canvas(self, pai_, fundo="#0B1426"):
+        caixa = ctk.CTkFrame(pai_, fg_color=fundo, corner_radius=12)
+        caixa.grid_rowconfigure(0, weight=1)
+        caixa.grid_columnconfigure(0, weight=1)
+        cv = tk.Canvas(caixa, bg=fundo, highlightthickness=0, bd=0, yscrollincrement=self.p.px(20))
+        cv.grid(row=0, column=0, sticky="nsew", padx=(self.p.px(6), 0), pady=self.p.px(6))
+        sb = ctk.CTkScrollbar(caixa, command=cv.yview, button_color="#1E2A44", button_hover_color="#2A3A5E",
+                              width=12)
+        sb.grid(row=0, column=1, sticky="ns", pady=6, padx=(2, 4))
+        cv.configure(yscrollcommand=sb.set)
+        cv.caixa = caixa
+        cv._rolavel = True
+        if not getattr(self, "_roda_instalada", False):      # roda do mouse: a lista que está embaixo dele
+            self._roda_instalada = True
+            self.root.bind_all("<MouseWheel>", self._rolar_canvas, add="+")
+        return cv
+
+    def _rolar_canvas(self, e):
+        try:
+            w_ = self.root.winfo_containing(e.x_root, e.y_root)
+        except (tk.TclError, KeyError):
+            return
+        while w_ is not None and not getattr(w_, "_rolavel", False):
+            w_ = getattr(w_, "master", None)
+        if w_ is not None and w_.winfo_exists():
+            alto = w_.bbox("all")
+            if alto and alto[3] > w_.winfo_height():
+                w_.yview_scroll(-3 if e.delta > 0 else 3, "units")
+
+    def _tr_capa_chegou(self, codigo, nome):
+        if not self._tr_ativo():
+            return
+        cv = self.tr_lista_jogos
+        item = self._tr_capas_lbl.get(codigo)
+        if item is not None:
+            foto = self._tr_foto(codigo, "ICON0.PNG", self.p.px(64), self.p.px(36), cobrir=True)
+            if foto:
+                cv.itemconfigure(item, image=foto)
+                cv.delete(f"ph_{codigo}")
+        if codigo == self._tr()["sel"]:
+            self._tr_desenhar_cabecalho()
+
+    def _tr_icone_chegou(self, codigo, nome):
+        st = self._tr()
+        if codigo != st["sel"] or not self._tr_ativo():
+            return
+        try:
+            i = int(nome[4:7])
+        except ValueError:
+            return
+        par = self._tr_icones_lbl.get(i)
+        if par:
+            foto = self._tr_foto(codigo, nome, self.p.px(52), self.p.px(52), apagada=not par[1])
+            if foto:
+                self.tr_lista.itemconfigure(par[0], image=foto)
+                self.tr_lista.delete(f"ph{i}")
+
+    # ---------------- lista de jogos
+    TR_LARG_JOGOS = 250            # largura útil da lista de jogos (tamanho de projeto)
+    TR_ALT_JOGO = 52
+
     def _tr_desenhar_jogos(self):
         if not self._tr_ativo():
             return
         st = self._tr()
-        for w_ in self.tr_lista_jogos.winfo_children():
-            w_.destroy()
-        f_nome = ctk.CTkFont(family=F_SEMI, size=13)
-        f_sub = ctk.CTkFont(family=F_REG, size=11)
+        p = self.p
+        px = p.px
+        cv = self.tr_lista_jogos
+        cv.delete("all")
+        cv.yview_moveto(0)
+        self._tr_capas_lbl = {}
+        larg = self.TR_LARG_JOGOS
+
+        def aviso(txt):
+            cv.create_text(px(larg / 2), px(30), text=traduzir(txt), fill=CINZA, font=(F_REG, -px(12)),
+                           width=px(220), justify="center", anchor="n")
+            cv.configure(scrollregion=(0, 0, px(larg), px(80)))
         if st["jogos"] is None:
-            txt = "Lendo os troféus do PS3…" if st["lendo"] else (
-                "Conecte o PS3 para ver os troféus." if self.estado_ps3 != "ok" else "")
-            ctk.CTkLabel(self.tr_lista_jogos, text=txt, font=f_sub, text_color=CINZA, wraplength=240).pack(pady=20)
+            aviso("Lendo os troféus do PS3…" if st["lendo"] else (
+                "Conecte o PS3 para ver os troféus." if self.estado_ps3 != "ok" else ""))
             return
         if not st["jogos"]:
-            ctk.CTkLabel(self.tr_lista_jogos, text="Nenhum jogo com troféus neste usuário.", font=f_sub,
-                         text_color=CINZA, wraplength=240).pack(pady=20)
+            aviso("Nenhum jogo com troféus neste perfil.")
             return
         busca = sem_acento(st.get("busca", "")).lower().split()
         jogos = [j for j in st["jogos"]
                  if all(p_ in sem_acento(f"{j['jogo']} {j['codigo']}").lower() for p_ in busca)]
         if not jogos:
-            ctk.CTkLabel(self.tr_lista_jogos, text=traduzir_modelo("Nada com “{0}”.", st.get("busca", "")),
-                         font=f_sub, text_color=CINZA, wraplength=240).pack(pady=20)
+            aviso(traduzir_modelo("Nada com “{0}”.", st.get("busca", "")))
             return
-        for j in jogos:
+        h, gap = self.TR_ALT_JOGO, 4
+        fundo_n = p.ret(larg, h, 10, (15, 27, 51, 255))
+        fundo_s = p.ret(larg, h, 10, (26, 51, 88, 255), outline=(59, 111, 181, 255), largura=1)
+        fundo_h = p.ret(larg, h, 10, (21, 38, 68, 255))
+        for k, j in enumerate(jogos):
+            y = k * (h + gap)
+            tag = f"j{k}"
             sel = j["codigo"] == st["sel"]
-            linha = ctk.CTkFrame(self.tr_lista_jogos, fg_color="#1A3358" if sel else "#0F1B33", corner_radius=10,
-                                 cursor="hand2")
-            linha.pack(fill="x", pady=2, padx=(0, 4))
-            t = j["jogo"]
-            n = ctk.CTkLabel(linha, text=t if len(t) <= 32 else t[:31] + "…", font=f_nome, text_color=BRANCO,
-                             anchor="w")
-            n.pack(fill="x", padx=10, pady=(6, 0))
-            pct = int(j["ganhos"] * 100 / j["total"]) if j["total"] else 0
-            txt_sub = (f"Não consegui ler: {j['erro'][:34]}" if j.get("erro")
-                       else f"{j['ganhos']} de {j['total']} troféus  •  {pct}%")
-            s = ctk.CTkLabel(linha, text=txt_sub, font=f_sub, anchor="w",
-                             text_color="#F87171" if j.get("erro") else ("#7FB2F0" if sel else CINZA_ESCURO))
-            s.pack(fill="x", padx=10, pady=(0, 6))
-            for w_ in (linha, n, s):
-                w_.bind("<Button-1>", lambda e, cod=j["codigo"]: self.tr_escolher(cod))
+            fundo = cv.create_image(0, px(y), image=fundo_s if sel else fundo_n, anchor="nw", tags=tag)
+            foto = self._tr_foto(j["codigo"], "ICON0.PNG", px(64), px(36), cobrir=True)
+            cv.create_rectangle(px(8), px(y + 8), px(72), px(y + 44), fill="#16233F", width=0,
+                                tags=(tag, f"ph_{j['codigo']}"))
+            if not foto:
+                cv.create_text(px(40), px(y + 26), text="🏆", fill="#5D6679", font=(F_SYM, -px(13)),
+                               tags=(tag, f"ph_{j['codigo']}"))
+            self._tr_capas_lbl[j["codigo"]] = cv.create_image(px(8), px(y + 8), image=foto or "", anchor="nw",
+                                                              tags=tag)
+            nome = j["jogo"]
+            cv.create_text(px(82), px(y + 7), text=nome if len(nome) <= 26 else nome[:25] + "…", fill=BRANCO,
+                           font=(F_SEMI, -px(12)), anchor="nw", tags=tag)
+            if j.get("erro"):
+                cv.create_text(px(82), px(y + 28), text=traduzir("Não consegui ler") + f": {j['erro'][:22]}",
+                               fill="#F87171", font=(F_REG, -px(10)), anchor="nw", tags=tag)
+            else:
+                pct = int(j["ganhos"] * 100 / j["total"]) if j["total"] else 0
+                x1, x2 = 82, larg - 12
+                cv.create_rectangle(px(x1), px(y + 27), px(x2), px(y + 31), fill="#1E2A44", width=0, tags=tag)
+                if pct:
+                    cv.create_rectangle(px(x1), px(y + 27), px(x1 + (x2 - x1) * pct / 100), px(y + 31), width=0,
+                                        fill="#34D399" if pct >= 100 else "#3B82F6", tags=tag)
+                cv.create_text(px(x1), px(y + 34), text=f"{j['ganhos']}/{j['total']}  •  {pct}%", anchor="nw",
+                               fill="#7FB2F0" if sel else CINZA, font=(F_REG, -px(10)), tags=tag)
+            cv.tag_bind(tag, "<Button-1>", lambda e, cod=j["codigo"]: self.tr_escolher(cod))
+            if not sel:
+                cv.tag_bind(tag, "<Enter>", lambda e, f=fundo: (cv.itemconfigure(f, image=fundo_h),
+                                                                cv.configure(cursor="hand2")))
+                cv.tag_bind(tag, "<Leave>", lambda e, f=fundo: (cv.itemconfigure(f, image=fundo_n),
+                                                                cv.configure(cursor="")))
+        cv.configure(scrollregion=(0, 0, px(larg), px(len(jogos) * (h + gap))))
+        self._tr_baixar_imagens([(j["codigo"], j["pasta"], ["ICON0.PNG"]) for j in jogos if not j.get("erro")],
+                                self._tr_capa_chegou)
+
+    # ---------------- troféus do jogo escolhido
+    TR_LARG_GRADE = 510            # largura útil da grade (tamanho de projeto)
+    TR_CARTAO = (249, 98)
+    TR_ESPACO = 6
 
     def _tr_desenhar_trofeus(self):
         if not self._tr_ativo():
             return
         st = self._tr()
-        for w_ in self.tr_lista.winfo_children():
-            w_.destroy()
-        f_n = ctk.CTkFont(family=F_SEMI, size=13)
-        f_sub = ctk.CTkFont(family=F_REG, size=11)
+        px = self.p.px
+        self._tr_desenhar_cabecalho()
+        cv = self.tr_lista
+        cv.delete("all")
+        cv.yview_moveto(0)
+        self._tr_ordem = []
+
+        def aviso(txt, cor=CINZA):
+            cv.create_text(px(self.TR_LARG_GRADE / 2), px(40), text=txt, fill=cor, font=(F_REG, -px(12)),
+                           width=px(440), justify="center", anchor="n")
+            cv.configure(scrollregion=(0, 0, px(self.TR_LARG_GRADE), px(120)))
         cod = st["sel"]
         if not cod:
-            self.tr_cab.configure(text="Escolha um jogo")
-            ctk.CTkLabel(self.tr_lista, text="Escolha um jogo à esquerda para ver e destravar os troféus.\n"
-                                             "Antes de mexer, o PSTudo guarda um backup no PC.",
-                         font=f_sub, text_color=CINZA, justify="center").pack(pady=30)
+            self._tr_resumo_perfil()
             return
         info = st["lista"].get(cod)
         jogo = next((j for j in st["jogos"] or [] if j["codigo"] == cod), None)
-        self.tr_cab.configure(text=(jogo["jogo"] if jogo else cod) + f"   ({cod})")
         if info is None:
-            ctk.CTkLabel(self.tr_lista, text="Lendo os troféus…", font=f_sub, text_color=CINZA).pack(pady=30)
+            aviso(traduzir("Lendo os troféus…"))
             return
         if isinstance(info, Exception):
-            ctk.CTkLabel(self.tr_lista, text=f"Não consegui ler estes troféus.\n({str(info)[:100]})", font=f_sub,
-                         text_color="#F87171", justify="center").pack(pady=24)
+            aviso(traduzir("Não consegui ler estes troféus.") + f"\n({str(info)[:100]})", "#F87171")
             return
-        cores = {1: "#7FD3F7", 2: "#F5C542", 3: "#C9D1DC", 4: "#D08A55"}
-        for t in info["trofeus"]:
-            linha = ctk.CTkFrame(self.tr_lista, fg_color="#0F1B33", corner_radius=10)
-            linha.pack(fill="x", pady=2, padx=(0, 4))
-            if t["destravado"]:
-                ctk.CTkLabel(linha, text="✓", width=24, font=f_n, text_color="#34D399").pack(side="left", padx=(10, 4))
-            else:
-                v = tk.BooleanVar(value=t["id"] in st["marcados"])
-                cb = ctk.CTkCheckBox(linha, text="", width=24, checkbox_width=18, checkbox_height=18, variable=v,
-                                     command=lambda i=t["id"], v=v: self._tr_marcar(i, v.get()))
-                cb.pack(side="left", padx=(10, 4))
-            col = ctk.CTkFrame(linha, fg_color="transparent")
-            col.pack(side="left", fill="x", expand=True, pady=6)
-            tipo = TIPOS_TROFEU.get(t["tipo"], "")
-            nome = t["nome"] + ("  (oculto)" if t["oculto"] else "")
-            topo = ctk.CTkFrame(col, fg_color="transparent")
-            topo.pack(fill="x")
-            ctk.CTkLabel(topo, text="● ", font=f_n, text_color=cores.get(t["tipo"], CINZA)).pack(side="left")
-            ctk.CTkLabel(topo, text=nome if len(nome) <= 48 else nome[:47] + "…", font=f_n, text_color=BRANCO,
-                         anchor="w").pack(side="left")
-            det = t["detalhe"]
-            sub = f"{tipo}  •  {det}" if det else tipo
-            ctk.CTkLabel(col, text=sub if len(sub) <= 80 else sub[:79] + "…", font=f_sub, text_color=CINZA,
-                         anchor="w", justify="left").pack(fill="x")
-            if t["destravado"]:
-                quando = time.strftime(formato_data() + "  %H:%M", time.localtime(tempo_unix(t["tempo"]))) \
-                    if t["tempo"] else ""
-                ctk.CTkLabel(linha, text=("na PSN" if t["sync"] else "ganho") + (f"\n{quando}" if quando else ""),
-                             font=f_sub, text_color="#34D399" if t["sync"] else "#7FB2F0").pack(side="right", padx=12)
+        self._tr_ordem = ordenar_por_raridade(info["trofeus"])
+        self._tr_dispor()
+        if jogo and not jogo.get("erro"):
+            self._tr_baixar_imagens([(cod, jogo["pasta"], [f"TROP{t['id']:03d}.PNG" for t in self._tr_ordem])],
+                                    self._tr_icone_chegou)
+
+    def _tr_resumo_perfil(self):
+        """Sem jogo escolhido: quantos troféus de cada tipo o perfil tem, e a dica de como começar."""
+        st = self._tr()
+        p = self.p
+        px = p.px
+        cv = self.tr_lista
+        larg, gap, alto = self.TR_LARG_GRADE - 12, 8, 112        # sobra espaço para a barra de rolagem
+        soma = {}
+        for j in st["jogos"] or []:
+            for tipo, (g, n) in j.get("tipos", {}).items():
+                s = soma.setdefault(tipo, [0, 0])
+                s[0] += g
+                s[1] += n
+        y = 6
+        if soma:
+            w_ = (larg - 3 * gap) / 4
+            fundo = p.ret(int(w_), alto, 14, (15, 27, 51, 255), outline=(36, 64, 106, 255), largura=1)
+            for k, tipo in enumerate(ORDEM_RARIDADE):
+                g, n = soma.get(tipo, [0, 0])
+                x = k * (w_ + gap)
+                cx = x + w_ / 2
+                cv.create_image(px(x), px(y), image=fundo, anchor="nw")
+                cv.create_text(px(cx), px(y + 24), text="🏆", fill=CORES_TROFEU[tipo], font=(F_SYM, -px(20)))
+                cv.create_text(px(cx), px(y + 58), text=str(g), fill=BRANCO, font=(F_LIGHT, -px(26)))
+                cv.create_text(px(cx), px(y + 88), fill=CINZA, font=(F_REG, -px(11)),
+                               text=traduzir(TIPOS_TROFEU[tipo]) + f"  •  {g}/{n}")
+            y += alto + 26
+        cv.create_text(px(larg / 2), px(y), anchor="n", fill=CINZA, font=(F_REG, -px(12)), justify="center",
+                       width=px(440), text=traduzir("Escolha um jogo à esquerda para ver e destravar os troféus.") +
+                       "\n" + traduzir("Antes de mexer, o PSTudo guarda um backup no PC."))
+        cv.configure(scrollregion=(0, 0, px(larg), px(y + 60)))
+
+    def _tr_dispor(self):
+        """Desenha os cartões do filtro escolhido, na ordem de raridade."""
+        if not self._tr_ativo():
+            return
+        st = self._tr()
+        px = self.p.px
+        cv = self.tr_lista
+        cv.delete("all")
+        cv.yview_moveto(0)
+        self._tr_icones_lbl, self._tr_pos = {}, {}
+        filtro = st.get("filtro", "todos")
+        vis = [t for t in self._tr_ordem if filtro == "todos" or (filtro == "liberados") == bool(t["destravado"])]
+        cw, ch = self.TR_CARTAO
+        gap = self.TR_ESPACO
+        if not vis and self._tr_ordem:
+            cv.create_text(px(self.TR_LARG_GRADE / 2), px(40), fill=CINZA, font=(F_REG, -px(12)), anchor="n",
+                           text=traduzir("Nenhum troféu liberado ainda." if filtro == "liberados"
+                                         else "Todos os troféus já foram liberados!"))
+        for k, t in enumerate(vis):
+            x, y = (k % 2) * (cw + gap), (k // 2) * (ch + gap)
+            self._tr_pos[t["id"]] = (x, y)
+            self._tr_cartao(t, st["sel"], x, y)
+        linhas = (len(vis) + 1) // 2
+        cv.configure(scrollregion=(0, 0, px(self.TR_LARG_GRADE), px(max(1, linhas * (ch + gap)))))
+
+    def _tr_cartao(self, t, cod, x, y):
+        """Cartão de um troféu: foto, nome, descrição, tipo e quando foi ganho (ou clique para marcar)."""
+        st = self._tr()
+        p = self.p
+        px = p.px
+        cv = self.tr_lista
+        cw, ch = self.TR_CARTAO
+        i = t["id"]
+        tag = f"c{i}"
+        cv.delete(tag)
+        ganho = bool(t["destravado"])
+        marcado = i in st["marcados"]
+        if marcado:
+            fundo = p.ret(cw, ch, 12, (16, 33, 63, 255), outline=(59, 130, 246, 255), largura=2)
+        elif ganho:
+            fundo = p.ret(cw, ch, 12, (15, 27, 51, 255), outline=(36, 64, 106, 255), largura=1)
+        else:
+            fundo = p.ret(cw, ch, 12, (13, 22, 42, 255), outline=(26, 38, 66, 255), largura=1)
+        cv.create_image(px(x), px(y), image=fundo, anchor="nw", tags=tag)
+        foto = self._tr_foto(cod, f"TROP{i:03d}.PNG", px(52), px(52), apagada=not ganho)
+        if not foto:
+            cv.create_rectangle(px(x + 10), px(y + 10), px(x + 62), px(y + 62), fill="#16233F", width=0,
+                                tags=(tag, f"ph{i}"))
+            cv.create_text(px(x + 36), px(y + 36), text="🏆", fill=CORES_TROFEU.get(t["tipo"], CINZA),
+                           font=(F_SYM, -px(18)), tags=(tag, f"ph{i}"))
+        self._tr_icones_lbl[i] = (cv.create_image(px(x + 10), px(y + 10), image=foto or "", anchor="nw", tags=tag),
+                                  ganho)
+        tx, larg_txt = x + 72, cw - 82
+        nome = t["nome"]
+        cv.create_text(px(tx), px(y + 8), text=nome if len(nome) <= 30 else nome[:29] + "…", anchor="nw",
+                       fill=BRANCO if ganho else "#C9D1DC", font=(F_SEMI, -px(12)), tags=tag)
+        det = t["detalhe"] or ""
+        cv.create_text(px(tx), px(y + 27), text=det if len(det) <= 105 else det[:104] + "…", anchor="nw",
+                       fill=CINZA, font=(F_REG, -px(10)), width=px(larg_txt), tags=tag)
+        yb = y + ch - 17
+        tipo = t["tipo"]
+        cv.create_text(px(tx), px(yb), text="●", fill=CORES_TROFEU.get(tipo, CINZA), font=(F_SYM, -px(10)),
+                       anchor="nw", tags=tag)
+        cv.create_text(px(tx + 12), px(yb), anchor="nw", fill="#C9D1DC", font=(F_REG, -px(10)), tags=tag,
+                       text=traduzir(TIPOS_TROFEU.get(tipo, "")) + ("  •  " + traduzir("oculto") if t["oculto"] else ""))
+        if ganho:
+            quando = time.strftime(formato_data(), time.localtime(tempo_unix(t["tempo"]))) if t["tempo"] else ""
+            txt, cor = ("PSN  •  " if t["sync"] else "✓ ") + (quando or traduzir("liberado")), \
+                "#34D399" if t["sync"] else "#7FB2F0"
+        else:
+            txt, cor = (traduzir("Marcado para destravar"), "#7FB2F0") if marcado else \
+                (traduzir("Não liberado"), CINZA_ESCURO)
+        cv.create_text(px(x + cw - 10), px(yb), text=txt, fill=cor, font=(F_REG, -px(10)), anchor="ne", tags=tag)
+        info = st["lista"].get(cod)
+        if not ganho and not (isinstance(info, dict) and info.get("bloqueio")):
+            def alternar(_e=None):
+                if st["ocupado"]:
+                    return
+                self._tr_marcar(i, i not in st["marcados"])
+                self._tr_cartao(t, cod, x, y)
+            cv.tag_bind(tag, "<Button-1>", alternar)
+            cv.tag_bind(tag, "<Enter>", lambda e: cv.configure(cursor="hand2"))
+            cv.tag_bind(tag, "<Leave>", lambda e: cv.configure(cursor=""))
 
     def _tr_marcar(self, i, on):
         st = self._tr()
@@ -9012,11 +9457,51 @@ class Trofeus:
         self._tr_botoes()
 
     # ---------------- ações
+    def _tr_desenhar_perfil(self):
+        """Ao lado do perfil: se é o perfil em uso no PS3, se tem conta, e os troféus somados de todos os jogos."""
+        if not self._tr_ativo() or not getattr(self, "tr_perfil_info", None):
+            return
+        st = self._tr()
+        px = self.p.px
+        for w_ in self.tr_perfil_info.winfo_children() + self.tr_totais.winfo_children():
+            w_.destroy()
+        u = st["usuario"]
+        if not u or not st["usuarios"]:
+            return
+        if st.get("ultimo"):
+            em_uso = u == st["ultimo"]
+            tk.Label(self.tr_perfil_info, bg=PAINEL, font=(F_SEMI, -px(11)), anchor="w",
+                     fg="#34D399" if em_uso else "#FBBF24",
+                     text=("● " + traduzir("Perfil em uso no PS3")) if em_uso else
+                     ("○ " + traduzir("Não é o perfil em uso no PS3"))).pack(anchor="w")
+        if u in st.get("contas", {}):
+            tk.Label(self.tr_perfil_info, bg=PAINEL, fg=CINZA, font=(F_REG, -px(11)), anchor="w",
+                     text=traduzir("Conta PSN ligada" if st["contas"][u] else "Perfil offline (sem conta PSN)")
+                     ).pack(anchor="w")
+        soma = {}
+        for j in st["jogos"] or []:
+            for tipo, (g, _n) in j.get("tipos", {}).items():
+                soma[tipo] = soma.get(tipo, 0) + g
+        for tipo in ORDEM_RARIDADE:
+            if tipo in soma:
+                tk.Label(self.tr_totais, text="●", bg=PAINEL, fg=CORES_TROFEU[tipo], font=(F_SYM, -px(12))).pack(
+                    side="left")
+                lbl = tk.Label(self.tr_totais, text=str(soma[tipo]), bg=PAINEL, fg=BRANCO, font=(F_SEMI, -px(12)))
+                lbl.pack(side="left", padx=(px(2), px(8)))
+
+    def _tr_rotulos(self):
+        """[(id, rótulo)] dos perfis do PS3; nomes repetidos ganham o número do perfil."""
+        us = self._tr()["usuarios"] or []
+        nomes = [n for _, n in us]
+        return [(u, n if nomes.count(n) == 1 else f"{n} ({u})") for u, n in us]
+
     def _tr_trocar_usuario(self, valor):
         st = self._tr()
-        for u, n in st["usuarios"] or []:
-            if valor == f"{n} ({u})":
+        for u, r_ in self._tr_rotulos():
+            if valor == r_:
                 st["usuario"] = u
+                self.cfg["trofeus_perfil"] = u           # abre neste perfil da próxima vez
+                self.salvar_cfg()
         st["jogos"], st["sel"], st["lista"], st["marcados"] = None, None, {}, set()
         self.tr_ler(manter_usuarios=True)
 
@@ -9028,6 +9513,7 @@ class Trofeus:
         st["jogos"] = None
         if not manter_usuarios:
             st["lista"], st["marcados"] = {}, set()
+            st.pop("contas", None)
         self._tr_desenhar_jogos()
         self._tr_botoes()
         self._tr_msg("Lendo os troféus do PS3…")
@@ -9037,22 +9523,32 @@ class Trofeus:
 
         def trabalho(ftp):
             usuarios = st["usuarios"] if manter_usuarios and st["usuarios"] else listar_usuarios_ps3(ftp)
-            u = st["usuario"] if st["usuario"] in [x for x, _ in usuarios] else (usuarios[0][0] if usuarios else None)
+            if manter_usuarios and "contas" in st:
+                ultimo, contas = st.get("ultimo"), st["contas"]
+            else:
+                ultimo, contas = ler_contas_ps3(ftp)
+            ids = [x for x, _ in usuarios]
+            # o perfil que está em uso no PS3 vem antes do que foi escolhido da última vez
+            u = next((x for x in (st["usuario"], ultimo, self.cfg.get("trofeus_perfil")) if x in ids),
+                     ids[0] if ids else None)
             jogos = listar_trofeus_ps3(ftp, u, avisar) if u else []
-            return usuarios, u, jogos
+            return usuarios, u, jogos, ultimo, contas
 
         def ok(r):
-            usuarios, u, jogos = r
+            usuarios, u, jogos, ultimo, contas = r
             mudou = st["usuarios"] != usuarios
             st["usuarios"], st["usuario"], st["jogos"] = usuarios, u, jogos
+            st["ultimo"], st["contas"] = ultimo, contas
             if not usuarios:
                 self._tr_msg("Não achei usuários no PS3.", "#FBBF24")
             else:
                 self._tr_msg(f"{len(jogos)} jogo(s) com troféus. Depois de destravar, NÃO sincronize com a PSN "
                              "(a Sony pode banir a conta).", "#FBBF24")
+                st["msg_geral"] = st["msg"]
             if mudou and self._tr_ativo():
                 self.tela_trofeus()
             else:
+                self._tr_desenhar_perfil()
                 self._tr_desenhar_jogos()
                 self._tr_desenhar_trofeus()
 
@@ -9078,19 +9574,31 @@ class Trofeus:
             st["lista"].pop(cod, None)
 
             def trabalho(ftp):
-                arqs = {"TROPUSR.DAT": ler_bytes_remoto(ftp, f"{jogo['pasta']}/TROPUSR.DAT")}
-                for nome in ("TROP_17.SFM", "TROP_07.SFM", "TROP.SFM", "TROPCONF.SFM"):   # nomes em português
-                    try:
-                        arqs[nome] = ler_bytes_remoto(ftp, f"{jogo['pasta']}/{nome}")
-                        break
-                    except ftplib.all_errors:
-                        continue
+                arqs = baixar_pasta_trofeu(ftp, jogo["pasta"])
+                if "TROPUSR.DAT" not in arqs:
+                    raise ErroTrofeu("sem TROPUSR.DAT")
                 trofeus, nome_jogo = resumo_trofeus(arqs)
-                return {"trofeus": trofeus, "jogo": nome_jogo}
+                try:                                  # dá para mexer? (avisa antes de marcar, não só no fim)
+                    if "PARAM.PFD" not in arqs or "TROPTRNS.DAT" not in arqs:
+                        raise ErroTrofeu("faltam arquivos nesta pasta (PARAM.PFD ou TROPTRNS.DAT)")
+                    _abrir_trofeus(arqs)
+                    bloqueio = ""
+                except (ErroTrofeu, struct.error, IndexError, ValueError, KeyError) as e:
+                    bloqueio = str(e) or type(e).__name__
+                conta = str(sfo_de_bytes(arqs.get("PARAM.SFO", b"")).get("ACCOUNTID", "") or "")
+                return {"trofeus": trofeus, "jogo": nome_jogo, "bloqueio": bloqueio, "conta": conta}
 
             def ok(r):
                 st["lista"][cod] = r
                 jogo["ganhos"] = sum(1 for t in r["trofeus"] if t["destravado"])
+                if r.get("bloqueio"):
+                    st["marcados"] = set()
+                    if r["bloqueio"] != MSG_JOGO_NAO_ABERTO:     # esse já aparece em cima da lista
+                        self._tr_msg(r["bloqueio"], "#FBBF24")
+                    elif st.get("msg_geral"):
+                        self._tr_msg(*st["msg_geral"])
+                elif st.get("msg_geral") and st["msg"] != st["msg_geral"] and st["msg"][1] == "#FBBF24":
+                    self._tr_msg(*st["msg_geral"])
                 self._tr_desenhar_trofeus()
                 self._tr_desenhar_jogos()
                 self._tr_botoes()
@@ -9689,7 +10197,8 @@ class App(Extras, Console, Controles, Tela, Conversor, Updates, ControleRemoto, 
         self.c.create_text(p.px(48), p.px(54), text=APP_NOME, anchor="w", fill=BRANCO,
                            font=(F_LIGHT, -p.px(30)))
         self.c.create_text(p.px(W - 24), p.px(H - 9), text="Feito por MrKitanoX usando o Claude", anchor="e",
-                           fill=CINZA_ESCURO, font=(F_REG, -p.px(11)))
+                           fill=CINZA_ESCURO, font=(F_REG, -p.px(11)), tags="credito",
+                           state="hidden" if getattr(self, "aba", "") == "tela" else "normal")
         self._montar_status()
         self._montar_abas()
         self.atualizar_status(estado)
